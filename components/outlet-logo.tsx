@@ -49,6 +49,11 @@ export function OutletLogo({
           alt=""
           decoding="async"
           referrerPolicy="no-referrer"
+          // On a server-rendered page the image can finish loading before
+          // React attaches onLoad: read its state once it's mounted too.
+          ref={(img) => {
+            if (img?.complete && state?.site !== site) setState({ site, ok: img.naturalWidth > 2 });
+          }}
           onLoad={(e) =>
             // A 1-2 px image is the service's "no icon" answer: keep the letter.
             setState({ site, ok: e.currentTarget.naturalWidth > 2 })

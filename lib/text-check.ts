@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { runFactCheck, type FactCheckReport, type NewsInput } from "./factcheck";
+import { isAsianet } from "./outlets";
 import { getPixPost, listPixPosts, pixConfigured, type PixPostSummary } from "./pix";
 import { embedTexts } from "./shortly/embeddings";
 import { factCheckModel } from "./shortly/fact-check";
@@ -52,7 +53,7 @@ export type TextCheckResult = {
   report: FactCheckReport;
   scores: TextScores;
   pix: PixMatch[];
-  links: TextLink[]; // DailyMattr PIX first, then fact-checkers, then other outlets
+  links: TextLink[]; // DailyMattr PIX first, then Asianet Newsable, then fact-checkers, then other outlets
   realNews: RealNews | null; // link = index into links
   cached?: boolean;
 };
@@ -342,7 +343,7 @@ export async function checkText(text: string): Promise<TextCheckResult> {
     };
   }
 
-  // Links: DailyMattr PIX first, then fact-checkers, then outlets.
+  // Links: DailyMattr PIX first, then Asianet Newsable, then fact-checkers, then outlets.
   const excerpts = new Map<string, string>();
   const links: TextLink[] = [];
   const seen = new Set<string>();
@@ -353,6 +354,9 @@ export async function checkText(text: string): Promise<TextCheckResult> {
     if (excerpt) excerpts.set(l.url, excerpt);
   };
   for (const p of pix) add({ kind: "dailymattr", title: p.headline, source: "DailyMattr", url: `/pix/${p.id}` }, p.excerpt);
+  for (const s of report.sources.filter((s) => !s.primary && isAsianet(s.url, s.source))) {
+    add({ kind: "outlet", title: s.title || s.source, source: s.source, url: s.url }, s.excerpt);
+  }
   for (const f of report.factChecks.filter((f) => f.storyIs !== "unclear")) {
     add({ kind: "fact-check", title: f.title, source: f.by, url: f.url, rating: f.rating || undefined }, f.claim);
   }

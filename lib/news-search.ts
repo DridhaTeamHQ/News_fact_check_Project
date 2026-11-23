@@ -3,6 +3,7 @@ import { embedTexts } from "./shortly/embeddings";
 import { chatCompletionRaw } from "./shortly/summary-clean";
 import { factCheckModel } from "./shortly/fact-check";
 import { fetchArticle, looksLikeBoilerplate, type Article } from "./fetch-article";
+import { ASIANET_SITE, isAsianet } from "./outlets";
 import { jaccard, MIN_JACCARD, MIN_SHARED_TOKENS, significantTokens, type RelatedSource } from "./shortly/related-sources";
 
 /* More outlets that published the same story, beyond Shortly's own feeds.
@@ -255,6 +256,48 @@ export async function findOutletsCovering(
       else if (prev.via === "google" && a.via === "bing" && prev.match === a.match) byOutlet.set(key, { ...a });
     }
     return [...byOutlet.values()].slice(0, opts.limit);
+  } catch {
+    return [];
+  }
+}
+
+/** Asianet Newsable articles on this story, searched only on its own site
+ * (`site:` on Bing and Google News), best match first. Searched right after
+ * DailyMattr and ahead of every other outlet (lib/factcheck.ts). Never throws. */
+export async function findAsianetCoverage(
+  apiKey: string,
+  story: { title: string; publishedAt?: string | null; queries?: string[] },
+  opts: { limit: number; windowDays?: number },
+): Promise<FoundArticle[]> {
+  try {
+    const anchorMs = story.publishedAt ? new Date(story.publishedAt).getTime() : Date.now();
+    const anchor = new Date(Number.isFinite(anchorMs) ? anchorMs : Date.now());
+    const windowDays = opts.windowDays ?? WINDOW_DAYS;
+    const site = `site:${ASIANET_SITE}`;
+    const queries = story.queries ?? [];
+    const results = await Promise.all(
+      [story.title.replace(/["“”]/g, "").slice(0, 160), ...queries].flatMap((q) => [
+        searchBing(`${q} ${site}`),
+        searchGoogle(`${q} ${site}`, anchor, windowDays),
+      ]),
+    );
+    const windowMs = (windowDays + 1) * 86_400_000;
+    const seen = new Set<string>();
+    const pool = results.flat().filter((a) => {
+      if (!isAsianet(a.url, a.source) || seen.has(a.url)) return false;
+      if (a.published && Math.abs(new Date(a.published).getTime() - anchor.getTime()) > windowMs) return false;
+      seen.add(a.url);
+      return true;
+    });
+    const matched = await sameStory(apiKey, story.title, queries, pool);
+    // Bing gives the article's own link (readable in full); Google only a redirect.
+    const out: FoundArticle[] = [];
+    for (const a of matched) {
+      const twin = out.findIndex((o) => o.title.toLowerCase() === a.title.toLowerCase());
+      if (twin < 0) out.push({ ...a, source: "Asianet Newsable" });
+      else if (out[twin].via === "google" && a.via === "bing") out[twin] = { ...a, source: "Asianet Newsable" };
+    }
+    return out.slice(0, opts.limit);
   } catch {
     return [];
   }

@@ -51,7 +51,24 @@ export const OUTLETS: Record<string, string> = {
   "cnn.com": "CNN",
   "bloomberg.com": "Bloomberg",
   "inc42.com": "Inc42",
+  "newsable.asianetnews.com": "Asianet Newsable",
+  "asianetnews.com": "Asianet News",
 };
+
+/** Asianet Newsable: searched right after DailyMattr, and listed right after
+ * it, ahead of every other outlet (lib/factcheck.ts, lib/news-search.ts). */
+export const ASIANET_SITE = "newsable.asianetnews.com";
+
+/** A link to an Asianet News site, or a source named Asianet (Google News
+ * links hide the site behind a redirect, so the name counts too). */
+export function isAsianet(url: string | null | undefined, name = ""): boolean {
+  if (/asianet/i.test(name)) return true;
+  try {
+    return url ? /(^|\.)asianetnews\.com$/.test(new URL(url).hostname.toLowerCase()) : false;
+  } catch {
+    return false;
+  }
+}
 
 /** Fact-checkers and other outlets that sources name but that have no entry
  * above (keys: the name, lowercased, letters and digits only). */
@@ -85,6 +102,8 @@ const MORE_SITES: Record<string, string> = {
   economictimes: "economictimes.indiatimes.com",
   timesofindia: "timesofindia.indiatimes.com",
   toi: "timesofindia.indiatimes.com",
+  asianet: "newsable.asianetnews.com",
+  asianetnewsable: "newsable.asianetnews.com",
 };
 
 const nameKey = (name: string) =>

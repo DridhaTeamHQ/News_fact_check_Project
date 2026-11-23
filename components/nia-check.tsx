@@ -46,7 +46,7 @@ import {
   type PageClaim,
   type RelatedPix,
 } from "@/lib/chat-text";
-import { logoSite } from "@/lib/outlets";
+import { isAsianet, logoSite } from "@/lib/outlets";
 import { cn } from "@/lib/utils";
 
 /* "Fact check by NIA": paste a forward or a news link, press Fact check, get
@@ -488,7 +488,11 @@ export function NiaCheck() {
                       t.glow && "nia-halo text-white/90",
                     )}
                   >
-                    <t.icon className="size-4 text-[#6b9aff]" aria-hidden />
+                    {t.logo ? (
+                      <OutletLogo url={t.logo.url} name={t.logo.name} className="size-[18px] rounded-[4px]" />
+                    ) : (
+                      <t.icon className="size-4 text-[#6b9aff]" aria-hidden />
+                    )}
                     {t.label}
                   </li>
                 ))}
@@ -531,10 +535,10 @@ const EXAMPLES = [
   },
 ];
 
-const TRUST = [
+const TRUST: { icon: typeof Newspaper; label: string; glow?: boolean; logo?: { url: string; name: string } }[] = [
   { icon: Newspaper, label: "Trusted news outlets" },
-  // BOOM, Alt News, PIB Fact Check, AFP… (lib/fact-checks.ts)
-  { icon: ShieldCheck, label: "dailymattr's fact-checker", glow: true },
+  // Shown with Asianet's own site icon instead of a line icon.
+  { icon: ShieldCheck, label: "Asianet data library", glow: true, logo: { url: "https://newsable.asianetnews.com", name: "Asianet" } },
   { icon: BadgeCheck, label: "The dailymattr newsroom" },
 ];
 
@@ -1599,10 +1603,10 @@ const STACKED_LOGOS = 4;
 /** Under the verdict, as on Perplexity: a few overlapping outlet logos and
  * "N sources". It jumps to the source cards at the bottom of the result. */
 function SourceStack({ sources }: { sources: ChatCheck["sources"] }) {
-  // One logo per outlet: fact-checkers first (they weigh most in the
-  // verdict), then outlets with a real logo before letter-only ones.
+  // One logo per outlet: Asianet Newsable first, then fact-checkers (they
+  // weigh most in the verdict), then outlets with a real logo before letter-only ones.
   const rank = (s: ChatCheck["sources"][number]) =>
-    (s.kind === "fact-check" ? 2 : 0) + (logoSite(s.url, s.source) ? 1 : 0);
+    (isAsianet(s.url, s.source) ? 4 : 0) + (s.kind === "fact-check" ? 2 : 0) + (logoSite(s.url, s.source) ? 1 : 0);
   const outlets = [...sources]
     .sort((a, b) => rank(b) - rank(a))
     .filter((s, i, all) => all.findIndex((t) => t.source.toLowerCase() === s.source.toLowerCase()) === i)

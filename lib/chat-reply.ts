@@ -8,6 +8,7 @@ import {
   type ChatSource,
 } from "./chat-text";
 import type { FactCheckReport } from "./factcheck";
+import { isAsianet } from "./outlets";
 import type { NewsCheckResult } from "./news-check";
 import { dailyMattrUrl, type PixPostSummary } from "./pix";
 import type { PixMatch, TextCheckResult } from "./text-check";
@@ -423,8 +424,11 @@ export function linkCheckReply(
   const lead = leadStory(pix);
   if (lead) messages.push(dailyMattrCard(lead, LEAD_INTRO[label]));
 
-  // 4. Then the rest: fact-checkers, other outlets, other DailyMattr posts.
+  // 4. Then the rest: Asianet Newsable, fact-checkers, other outlets, other DailyMattr posts.
   const sources = [
+    ...report.sources
+      .filter((s) => !s.primary && isAsianet(s.url, s.source))
+      .map((s) => ({ title: s.title || s.source, source: s.source, url: s.url, kind: "outlet" as const })),
     ...report.factChecks
       .filter((f) => f.storyIs !== "unclear")
       .map((f) => ({ title: f.title, source: f.by, url: f.url, kind: "fact-check" as const })),

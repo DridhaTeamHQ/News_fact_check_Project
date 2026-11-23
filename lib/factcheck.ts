@@ -14,6 +14,7 @@ import {
 } from "./shortly/fact-check";
 import {
   articleReader,
+  findAsianetCoverage,
   findCoverageForClaims,
   findOutletsCovering,
   outletKey,
@@ -22,7 +23,7 @@ import {
   type FoundArticle,
   type SearchStats,
 } from "./news-search";
-import { OUTLETS } from "./outlets";
+import { isAsianet, OUTLETS } from "./outlets";
 import { findRelatedSources, significantTokens, type RelatedSource } from "./shortly/related-sources";
 
 /** At least 2 significant words in common (Shortly's token rule). */
@@ -33,6 +34,11 @@ function sharesKeyWords(a: string, b: string): boolean {
 
 /** Other outlets (besides the original) to find, show and check against. */
 const MAX_OTHER_OUTLETS = 10;
+
+/** Asianet Newsable articles kept ahead of every other outlet, each read in full. */
+const MAX_ASIANET = 2;
+/** Room for an Asianet article's own words in the evidence (other outlets get a snippet). */
+const ASIANET_EXCERPT_CHARS = 1200;
 
 /** When the original can't be read, other outlets' full articles stand in for
  * it: this many outlets, this many characters each (fits MAX_SOURCE_CHARS). */
@@ -98,7 +104,7 @@ export type FactCheckReport = {
   model: string;
   method: string;
   duration_ms: number;
-  search: { queries: string[]; fromShortly: number; fetched: number; matched: number } | null;
+  search: { queries: string[]; fromAsianet: number; fromShortly: number; fetched: number; matched: number } | null;
   // The plain answer: true, mostly true, partly false, false or unverified.
   verdict: Verdict;
   // Fact-checks of this story found by searching fact-checkers.
@@ -255,8 +261,9 @@ export async function runFactCheck(news: NewsInput): Promise<FactCheckReport> {
   // still searched for sentences about unconfirmed claims.
   if (primary && sourceText.length > MAX_SOURCE_CHARS) fullTexts.push({ ...primary, title: sourceTitle, text: sourceText });
 
-  // 2. Other outlets that published the same story: Shortly's own feeds
-  //    (best matches) plus Bing/Google News, one article per outlet.
+  // 2. Other outlets that published the same story, in priority order:
+  //    Asianet Newsable first (searched on its own site), then Shortly's own
+  //    feeds (best matches), then Bing/Google News, one article per outlet.
   const storyTitle = sourceTitle || news.headline;
   // The story's own outlet can't confirm itself: exclude it along with the original.
   const storyOutlet = news.storyUrl ? outletName(news.storyUrl) : null;
@@ -264,7 +271,10 @@ export async function runFactCheck(news: NewsInput): Promise<FactCheckReport> {
   const ownOutlets = [storyOutlet, "DailyMattr"].filter((o): o is string => Boolean(o));
   const excludeOutlets = [primary?.source, ...ownOutlets].filter((o): o is string => Boolean(o));
   const stats: SearchStats = { queries: [], fetched: 0, inWindow: 0, matched: 0 };
-  const [fromShortly, fromNews] = await Promise.all([
+  // News-event queries, shared by the Asianet search and the general one.
+  const queries = searchQueriesFor(apiKey, storyTitle, sourceText || news.summary);
+  const [fromAsianet, fromShortly, fromNews] = await Promise.all([
+    queries.then((q) => findAsianetCoverage(apiKey, { title: storyTitle, publishedAt: news.publishedAt, queries: q }, { limit: MAX_ASIANET })),
     findRelatedSources(apiKey, {
       title: storyTitle,
       source: primary?.source ?? storyOutlet,
@@ -272,7 +282,7 @@ export async function runFactCheck(news: NewsInput): Promise<FactCheckReport> {
       scrapedAt: news.publishedAt ?? null,
     }),
     // Search by the story's news events too, not just its headline.
-    searchQueriesFor(apiKey, storyTitle, sourceText || news.summary).then((queries) =>
+    queries.then((queries) =>
       findOutletsCovering(
         apiKey,
         { title: storyTitle, publishedAt: news.publishedAt, queries },
@@ -283,12 +293,35 @@ export async function runFactCheck(news: NewsInput): Promise<FactCheckReport> {
   const seenOutlets = new Set(excludeOutlets.map(outletKey));
   const seenHosts = new Set([news.sourceUrl, news.storyUrl].filter((u): u is string => Boolean(u)).map(hostOf));
   const related: (RelatedSource & { published?: string | null; match?: "story" | "related" })[] = [];
+
+  // Asianet Newsable first, read in full: its own words about the story's
+  // claims go to the checker, not just a search snippet. Not when the story
+  // was written from Asianet (the original can't confirm itself).
+  const asianet = primary && isAsianet(primary.url, primary.source) ? [] : fromAsianet;
+  const claimList = await claims.catch(() => [] as string[]);
+  const asianetRead = await Promise.all(
+    asianet.map(async (a) => {
+      const text = /(^|\.)news\.google\.com$/.test(hostOf(a.url)) ? null : await read(a.url, 10_000);
+      if (!text) return a;
+      fullTexts.push({ source: a.source, url: a.url, title: a.title, text });
+      const excerpt = (claimList.length ? passagesFor(text, claimList, ASIANET_EXCERPT_CHARS) : "") || text.slice(0, ASIANET_EXCERPT_CHARS);
+      return { ...a, excerpt };
+    }),
+  );
+  for (const a of asianetRead) {
+    related.push(a);
+    seenOutlets.add(outletKey(a.source));
+  }
+  if (asianetRead.length) {
+    seenOutlets.add(outletKey("Asianet News"));
+    seenHosts.add(hostOf(asianetRead[0].url));
+  }
   // Shortly's curated feeds first, then news-search results: same-story before
   // related-event coverage, and recognised news outlets ahead of blogs and
   // aggregators within each group (stable otherwise, so best matches lead).
   const rank = (a: FoundArticle) => (a.match === "related" ? 2 : 0) + (isKnownOutlet(a.url, a.source) ? 0 : 1);
   const rankedNews = [...fromNews].sort((a, b) => rank(a) - rank(b));
-  for (const r of [...fromShortly, ...rankedNews]) {
+  for (const r of [...fromShortly, ...rankedNews].filter((r) => !asianetRead.length || !isAsianet(r.url, r.source))) {
     const key = outletKey(r.source);
     // Google News links all share news.google.com, so they're de-duplicated
     // by outlet name only, never by host.
@@ -301,7 +334,13 @@ export async function runFactCheck(news: NewsInput): Promise<FactCheckReport> {
     if (related.length >= MAX_OTHER_OUTLETS) break;
   }
 
-  const searchInfo = { queries: stats.queries, fromShortly: fromShortly.length, fetched: stats.fetched, matched: stats.matched };
+  const searchInfo = {
+    queries: stats.queries,
+    fromAsianet: asianetRead.length,
+    fromShortly: fromShortly.length,
+    fetched: stats.fetched,
+    matched: stats.matched,
+  };
 
   const sources: ReportSource[] = [
     ...(primary
@@ -341,7 +380,7 @@ export async function runFactCheck(news: NewsInput): Promise<FactCheckReport> {
         if (!text) return null;
         // The first FALLBACK_CHARS go to the checker; the whole article is kept
         // for the second look, since a fact can sit anywhere in it.
-        fullTexts.push({ source: r.source, url: r.url, title: r.title, text });
+        if (!fullTexts.some((d) => d.url === r.url)) fullTexts.push({ source: r.source, url: r.url, title: r.title, text });
         return { r, text: text.slice(0, FALLBACK_CHARS) };
       }),
     );
