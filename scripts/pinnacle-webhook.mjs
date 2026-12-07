@@ -25,11 +25,17 @@ function fail(message) {
   process.exit(1);
 }
 
+/** getwebhook answers with a list of one webhook. */
+const first = (w) => (Array.isArray(w) ? w[0] : w);
+
 /** The webhook as Pinnacle reports it, with header values hidden. */
-const shown = (w) => ({
+const shown = (list) => {
+  const w = first(list);
+  return {
   webhook_url: w?.webhook_url ?? null,
-  headers: Object.fromEntries(Object.entries(w?.headers ?? {}).map(([k, v]) => [k, v ? "(set)" : v])),
-});
+    headers: Object.fromEntries(Object.entries(w?.headers ?? {}).map(([k, v]) => [k, v ? "(set)" : v])),
+  };
+};
 
 async function call(path, method, body) {
   const res = await fetch(`${base}/${encodeURIComponent(id)}/${path}`, {
@@ -60,7 +66,7 @@ if (command === "get") {
   if (!url || !/^https:\/\/[^\s/]+\/\S*$/.test(url)) fail("Give the webhook's full https:// URL, e.g. https://<domain>/api/whatsapp/pinnacle");
   if (!token || token.length < 24) fail("Set PINNACLE_WEBHOOK_TOKEN in .env to a long random value (24+ characters) first.");
   const current = await call("getwebhook", "GET").catch(() => null);
-  const currentUrl = typeof current === "object" ? current?.webhook_url : null;
+  const currentUrl = current && typeof current === "object" ? first(current)?.webhook_url : null;
   if (currentUrl && currentUrl !== url && !replace) {
     console.log("This number already has a webhook:");
     console.log(JSON.stringify(shown(current), null, 2));
