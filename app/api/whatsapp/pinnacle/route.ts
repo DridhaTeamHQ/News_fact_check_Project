@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { respond } from "@/lib/chat";
 import { CHECK_FAILED } from "@/lib/chat-text";
 import {
+  failedDeliveries,
   markRead,
   masked,
   parseWebhook,
@@ -69,9 +70,19 @@ async function handle(m: Incoming): Promise<void> {
     }
     const { reply } = await work;
     if (reply.kind === "check") setLastChecked(m.from, m.text);
-    for (const message of reply.messages) await sendReply(m.from, message);
-    if (reply.questions?.length) await sendQuestionList(m.from, reply.questions);
-    console.log(`[whatsapp] ${masked(m.from)} ${m.type} → ${reply.kind} in ${Math.round((Date.now() - started) / 1000)}s`);
+    // Each message on its own: one that fails doesn't stop the rest.
+    let sent = 0;
+    for (const [i, message] of reply.messages.entries()) {
+      await sendReply(m.from, message).then(
+        () => sent++,
+        logError(`message ${i + 1} of ${reply.messages.length} to ${masked(m.from)}`),
+      );
+    }
+    if (reply.questions?.length) await sendQuestionList(m.from, reply.questions).catch(logError("question list"));
+    if (sent === 0) throw new Error("no message of the reply could be sent");
+    console.log(
+      `[whatsapp] ${masked(m.from)} ${m.type} → ${reply.kind}, sent ${sent}/${reply.messages.length} in ${Math.round((Date.now() - started) / 1000)}s`,
+    );
   } catch (err) {
     logError(`reply to ${masked(m.from)}`)(err);
     await sendText(m.from, CHECK_FAILED, m.messageId).catch(logError("failure reply"));
@@ -99,6 +110,12 @@ export async function POST(request: Request) {
     body = JSON.parse(raw);
   } catch {
     return Response.json({ error: "Send a JSON body." }, { status: 400 });
+  }
+
+  // WhatsApp's reports of messages it couldn't deliver (ours, or the
+  // promotions'): logged, so a reply that never arrives can be explained.
+  for (const f of failedDeliveries(body)) {
+    console.error(`[whatsapp] delivery failed to ${masked(f.to)} (${f.messageId.slice(-12)}): ${f.errors || "no reason given"}`);
   }
 
   const messages = parseWebhook(body);

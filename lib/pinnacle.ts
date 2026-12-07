@@ -46,6 +46,28 @@ const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
+/** WhatsApp's reports of messages it could not deliver (`statuses` with
+ * status "failed"), for the logs: why a reply never reached the reader. */
+export function failedDeliveries(body: unknown): { to: string; messageId: string; errors: string }[] {
+  const b = obj(body);
+  const values = b.entry
+    ? arr(b.entry).flatMap((e) => arr(obj(e).changes).map((c) => obj(obj(c).value)))
+    : [b];
+  return values.flatMap((value) =>
+    arr(value.statuses)
+      .map(obj)
+      .filter((s) => str(s.status).toLowerCase() === "failed")
+      .map((s) => ({
+        to: str(s.recipient_id),
+        messageId: str(s.id ?? s.Id),
+        errors: arr(s.errors)
+          .map(obj)
+          .map((e) => [e.code, e.title, obj(e.error_data).details ?? e.message].filter(Boolean).join(" · "))
+          .join("; "),
+      })),
+  );
+}
+
 /** Media WhatsApp can send; respond() answers these with "coming soon" or
  * "I can check text messages and news links". */
 const MEDIA = new Set(["image", "video", "audio", "voice", "document", "sticker", "location", "contacts"]);
@@ -129,8 +151,10 @@ export const masked = (n: string) => (n.length > 6 ? `${n.slice(0, 4)}…${n.sli
 
 class SendError extends Error {}
 
-/** POST one Cloud API message body to Pinnacle. Throws SendError when it is refused. */
-async function post(payload: Obj): Promise<void> {
+/** POST one Cloud API message body to Pinnacle. Throws SendError when it is
+ * refused; `timeoutMs`: longer for messages with a photo, which Pinnacle may
+ * fetch before it answers. */
+async function post(payload: Obj, timeoutMs = 15_000): Promise<void> {
   const body: Obj = { messaging_product: "whatsapp", ...payload };
   if (dryRun()) {
     console.log(`[whatsapp] dry run → ${JSON.stringify(body.to ? { ...body, to: masked(str(body.to)) } : body)}`);
@@ -143,7 +167,7 @@ async function post(payload: Obj): Promise<void> {
     method: "POST",
     headers: { "Content-Type": "application/json", apikey: apiKey },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text().catch(() => "");
   if (!res.ok || refused(text)) throw new SendError(`send failed: ${res.status} ${text.slice(0, 300)}`);
@@ -195,11 +219,13 @@ export async function sendReply(to: string, m: ChatMessage): Promise<void> {
           action: { name: "cta_url", parameters: { display_text: button.label, url: button.url } },
         },
         ...(m.replyTo ? { context: { message_id: m.replyTo } } : {}),
-      });
+      }, m.image ? 40_000 : 15_000);
       return;
     } catch (err) {
-      if (!(err instanceof SendError)) throw err;
-      console.error("[whatsapp] link button refused, sending plain text", err.message);
+      // Refused, or no answer in time (a slow photo fetch): the same reply as
+      // text, with its link written out. A timed-out card may still arrive,
+      // so the reader may see both; better than neither.
+      console.error("[whatsapp] link button not sent, sending plain text", err instanceof Error ? err.message : err);
     }
   }
   const links = Boolean(m.buttons?.length);
