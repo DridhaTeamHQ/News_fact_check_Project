@@ -42,7 +42,7 @@ import {
 /* One incoming chat message in, the bot's replies out. Shared by the WhatsApp
  * API (app/api/v1/chat, needs the API key) and the web demo (app/api/chat-demo). */
 
-const QUESTION_EXPIRED = "⌛ I don't have that news any more. Send me the forward or link again, and then pick your question.";
+const QUESTION_EXPIRED = "⌛ Sorry, I've lost track of that news! Send me the forward or link again, and then pick your question.";
 
 const MIN_LENGTH = 15;
 const MAX_LENGTH = 5000;

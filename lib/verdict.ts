@@ -66,7 +66,7 @@ export function decideVerdict(input: {
     const label: VerdictLabel = rating === "false" ? "false" : rating === "misleading" ? "partly-false" : "true";
     return {
       label,
-      reason: `This is a fact-check by ${r.by}. It rates the claim ${quote(r.claim)} as ${r.rating}.`,
+      reason: `This is a fact-check by ${r.by}, and they rated ${quote(r.claim)} as “${r.rating}”.`,
       basis: "fact-check-page",
     };
   }
@@ -76,7 +76,7 @@ export function decideVerdict(input: {
   if (debunk) {
     return {
       label: "false",
-      reason: `${debunk.by} fact-checked this and found it false: ${quote(debunk.claim || debunk.title)}.`,
+      reason: `${debunk.by} has already looked into this and found it's false: ${quote(debunk.claim || debunk.title)}.`,
       basis: "fact-check",
     };
   }
@@ -94,32 +94,37 @@ export function decideVerdict(input: {
       label: "unverified",
       reason:
         input.outlets === 0
-          ? "No trusted news outlet or fact-checker has reported this. It may be new, exclusive or untrue."
-          : "It doesn't contain enough specific detail to confirm or disprove.",
+          ? "We couldn't find this in any trusted news outlet or fact-check yet. It may be brand new, or it may simply not be true."
+          : "It doesn't give enough specific details for us to confirm it or rule it out.",
       basis: "claims",
     };
   } else if (contradicted.length >= 3 || contradicted.length / n >= 0.2) {
+    const others = contradicted.length - 1;
     verdict = {
       label: "false",
-      reason: `Other outlets report different facts: ${contradicted.length} of ${n} claims are contradicted, including ${quote(contradicted[0].claim)}.`,
+      reason: `Trusted outlets are reporting something different. ${quote(contradicted[0].claim)} doesn't match what they say${others ? `, and neither ${others === 1 ? "does one other detail" : `do ${others} other details`}` : ""}.`,
       basis: "claims",
     };
   } else if (contradicted.length > 0) {
     verdict = {
       label: "partly-false",
-      reason: `Most of it checks out, but other outlets contradict ${contradicted.length === 1 ? "one claim" : `${contradicted.length} claims`}: ${quote(contradicted[0].claim)}.`,
+      reason: `Most of it checks out, but ${quote(contradicted[0].claim)} doesn't match what trusted outlets report${contradicted.length > 1 ? `, and neither ${contradicted.length === 2 ? "does one other detail" : `do ${contradicted.length - 1} other details`}` : ""}.`,
       basis: "claims",
     };
   } else if ((input.score ?? 0) >= 85) {
     verdict = {
       label: "true",
-      reason: `Confirmed by other outlets: ${confirmed} of ${n} claims match what they report, and none is contradicted.`,
+      reason:
+        confirmed === n
+          ? "Every detail we checked matches what trusted outlets are reporting."
+          : "Almost every detail matches what trusted outlets are reporting, and nothing contradicts it.",
       basis: "claims",
     };
   } else if (confirmed / n >= 0.6) {
+    const missing = n - confirmed;
     verdict = {
       label: "mostly-true",
-      reason: `${confirmed} of ${n} claims match other outlets and none is contradicted, but ${n - confirmed === 1 ? "one detail" : `${n - confirmed} details`} couldn't be found in any other source.`,
+      reason: `Most of it matches what trusted outlets are reporting, and nothing contradicts it. We just couldn't confirm ${missing === 1 ? "one small detail" : `${missing} small details`} anywhere else.`,
       basis: "claims",
     };
   } else {
@@ -127,8 +132,8 @@ export function decideVerdict(input: {
       label: "unverified",
       reason:
         confirmed === 0
-          ? "None of its claims appear in trusted news reports. Nothing in it is contradicted either, so it can't be called true or false yet."
-          : `${confirmed} of ${n} claims match trusted news reports; the rest can't be found in any of them. Nothing in it is contradicted.`,
+          ? "We couldn't find any of this in trusted news reports, but nothing disproves it either. So we can't call it true or false just yet."
+          : "Only part of it shows up in trusted news reports, and nothing disproves the rest. So we can't call it true or false just yet.",
       basis: "claims",
     };
   }
@@ -136,7 +141,7 @@ export function decideVerdict(input: {
   if (misleading && (verdict.label === "true" || verdict.label === "mostly-true" || verdict.label === "unverified")) {
     return {
       label: "partly-false",
-      reason: `${misleading.by} fact-checked this and found it misleading: ${quote(misleading.claim || misleading.title)}.`,
+      reason: `${misleading.by} has looked into this and found it misleading: ${quote(misleading.claim || misleading.title)}.`,
       basis: "fact-check",
     };
   }

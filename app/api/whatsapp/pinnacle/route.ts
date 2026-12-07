@@ -30,9 +30,9 @@ export const maxDuration = 300;
 /** A message whose reply isn't ready by then gets "Checking this…" first. */
 const ACK_AFTER_MS = 4000;
 
-const CHECKING = "🔍 Checking this for you… it takes about a minute.";
-const BUSY = "⏳ I'm still checking your last message. Send this one again once I've replied 🙏";
-const TOO_MANY = "🙏 You've sent a lot of messages this hour. Please try again a little later.";
+const CHECKING = "🔍 On it! Give me about a minute to check this for you…";
+const BUSY = "⏳ Hang on, I'm still checking your last message! Send this one again once I've replied 🙏";
+const TOO_MANY = "🙏 You've sent quite a few messages this hour. Take a short break and try again a little later.";
 
 const hourlyLimit = () => Number(process.env.WHATSAPP_HOURLY_LIMIT) || 30;
 

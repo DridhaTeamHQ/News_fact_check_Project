@@ -8,7 +8,7 @@ import {
   type ChatSource,
 } from "./chat-text";
 import type { FactCheckReport } from "./factcheck";
-import { isAsianet } from "./outlets";
+import { isAsianet, OUTLETS } from "./outlets";
 import type { NewsCheckResult } from "./news-check";
 import { dailyMattrUrl, type PixPostSummary } from "./pix";
 import type { PixMatch, TextCheckResult } from "./text-check";
@@ -92,8 +92,16 @@ function percentOf(label: VerdictLabel, claims: FactCheckReport["claims"]): Pick
 function verdictLine(label: VerdictLabel, pct: Pick<ChatCheck, "percent" | "percentOf">, debunkedBy: string | null) {
   const head = `${VERDICT_ICON[label]} *${WORD[label].toUpperCase()}*`;
   if (debunkedBy && isFake(label) && (pct.percent ?? 0) < 50) return `${head} · debunked by ${debunkedBy}`;
-  if (pct.percent === null) return head;
-  return `${head} · *${pct.percent}% ${pct.percentOf}*`;
+  // "FALSE · completely false" would say it twice.
+  if (pct.percent === null || (isFake(label) && pct.percent === 100)) return head;
+  return `${head} · ${percentWords(pct.percent, pct.percentOf)}`;
+}
+
+/** "every fact checks out", "80% checks out", "completely false", … */
+function percentWords(p: number, of: ChatCheck["percentOf"]): string {
+  if (of === "true") return p === 100 ? "every fact checks out" : `${p}% checks out`;
+  if (of === "fake") return p === 100 ? "completely false" : `${p}% false`;
+  return `only ${p}% confirmed`;
 }
 
 /** The fact-checker that found it false or misleading, if one did. */
@@ -207,9 +215,9 @@ const dailyMattrInfo = (p: PixMatch | undefined): ChatCheck["dailyMattr"] =>
 const LEAD_INTRO: Record<VerdictLabel, string> = {
   true: "📲 *Read the full story on DailyMattr* 👇",
   "mostly-true": "📲 *Read the full story on DailyMattr* 👇",
-  false: "📲 *Here's the real story on DailyMattr* 👇",
-  "partly-false": "📲 *Here's the real story on DailyMattr* 👇",
-  unverified: "📲 *DailyMattr on this news* 👇",
+  false: "📲 *Here's what's really going on, on DailyMattr* 👇",
+  "partly-false": "📲 *Here's what's really going on, on DailyMattr* 👇",
+  unverified: "📲 *Here's what DailyMattr has on this* 👇",
 };
 
 /** One line per story: the same headline from two outlets is shown once. */
@@ -231,9 +239,9 @@ const ageInDays = (p: PixPostSummary) => {
 /** Real news told in a few lines: inside the DailyMattr card when there is
  * one (photo, story, "Read on DailyMattr"), else a message of its own. */
 function storyMessages(story: string, lead: PixMatch | undefined): ChatMessage[] {
-  const told = `📰 *What happened*\n\n${story}`;
+  const told = `📰 *Here's what happened*\n\n${story}`;
   if (!lead) return [message(told)];
-  const withCard = `${told}\n\n📲 *Full story on DailyMattr* 👇`;
+  const withCard = `${told}\n\n📲 Read the full story on *DailyMattr* 👇`;
   if (withCard.length <= CARD_MAX) {
     const m = message(withCard, [{ label: "Read on DailyMattr", url: dailyMattrUrl(lead)! }]);
     if (lead.image && isPublicUrl(lead.image)) m.image = lead.image;
@@ -254,7 +262,7 @@ function moreFromDailyMattr(related: PixMatch[], lead: PixMatch | undefined, emo
     // The closest three, newest first.
     .sort((a, b) => ageInDays(a) - ageInDays(b));
   if (!items.length) return null;
-  const intro = lead ? "📲 *More from DailyMattr*" : "📲 *Related on DailyMattr*";
+  const intro = lead ? "📲 *You might also like these on DailyMattr*" : "📲 *Catch up on related news on DailyMattr*";
   const m = message(
     `${intro} 👇\n\n${items.map((p) => `${emoji} *${p.headline}*`).join("\n\n")}`,
     items.map((p) => ({ label: headlineLabel(p.headline), url: dailyMattrUrl(p)! })),
@@ -265,9 +273,18 @@ function moreFromDailyMattr(related: PixMatch[], lead: PixMatch | undefined, emo
   return withSources(m, intro, items.map((p) => ({ title: p.headline, source: "DailyMattr", url: dailyMattrUrl(p)! })), !lead);
 }
 
+/** A readable outlet name: a bare site name ("etnownews") becomes the
+ * outlet's own name when we know it ("ET Now"), else gets a capital letter. */
+function outletName(source: string): string {
+  const short = shortSource(source).trim();
+  if (short !== short.toLowerCase() || /\s/.test(short)) return short;
+  const known = Object.entries(OUTLETS).find(([site]) => site === short || site.startsWith(`${short}.`));
+  return known ? known[1] : short.charAt(0).toUpperCase() + short.slice(1);
+}
+
 /** Outlets that report the same news, by name: "NDTV, Mint and The Hindu". */
 function outletNames(names: string[]): string {
-  const list = [...new Set(names.map((n) => shortSource(n).trim()).filter(Boolean))].slice(0, 3);
+  const list = [...new Set(names.map(outletName).filter(Boolean))].slice(0, 3);
   return list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }
 
@@ -282,7 +299,7 @@ export function notNewsReply(replyTo?: string): ChatReply {
     kind: "not-news",
     messages: [
       message(
-        "📰 *I can only check news*\n\nThat doesn't look like a news claim. Send me a news headline or story, or paste a news link, and I'll tell you if it's *true or false*.",
+        "🙂 *That doesn't look like news to me*\n\nI'm best at checking news. Send me a forwarded message, a headline or a news link, and I'll tell you if it's *real or fake*.",
         [],
         replyTo,
       ),
@@ -293,8 +310,8 @@ export function notNewsReply(replyTo?: string): ChatReply {
 export function unsupportedReply(type: string, replyTo?: string): ChatReply {
   const text =
     type === "image"
-      ? "📷 Checking photos is *coming soon*!\n\nFor now, send me the text of the forward, or a news link."
-      : "I can check *text messages* and *news links* for now.\n\nSend me the text of the forward, or a news link.";
+      ? "📷 I can't check photos *just yet*, but it's coming soon!\n\nFor now, copy the text of the forward and send it to me, or share the news link."
+      : "🙂 For now I can check *text messages* and *news links*.\n\nCopy the text of the forward and send it to me, or share the news link.";
   return { kind: "unsupported", messages: [message(text, [], replyTo)] };
 }
 
@@ -303,19 +320,28 @@ export function errorReply(text: string, replyTo?: string): ChatReply {
 }
 
 export const UNREADABLE_LINK =
-  "😕 I couldn't open a news article at that link.\n\nSend the article's own page (not a home page or live blog), or paste the message text instead.";
+  "😕 Hmm, I couldn't open a news article at that link.\n\nTry the article's own page (not a home page or live blog), or just paste the message text.";
 
-export const TOO_LONG = "That's a long one! 😅 Send me one message of up to 5,000 characters.";
+export const TOO_LONG = "Whoa, that's a long one! 😅 Could you send it in one message of up to 5,000 characters?";
 
 /* ---------- a checked message ---------- */
 
 const OPENING: Record<VerdictLabel, { title: string; lead: string }> = {
-  false: { title: "🎯 *Hey, you've spotted fake news!*", lead: "This forward is *not real*." },
-  "partly-false": { title: "⚠️ *Careful: parts of this are fake*", lead: "Some of what this forward says is *wrong*." },
+  false: { title: "🚫 *Good catch, this one's fake!*", lead: "This forward *isn't true*." },
+  "partly-false": { title: "⚠️ *Careful, this one's a mix*", lead: "Some of it is right, but some of it is *wrong*." },
   // The reason says why it couldn't be confirmed: no lead of its own.
-  unverified: { title: "🔎 *Unconfirmed: treat with caution*", lead: "" },
-  "mostly-true": { title: "👍 *This one is mostly real*", lead: "Most of it *matches trusted reports*." },
-  true: { title: "👍 *Good news: this one is real!*", lead: "Trusted sources *report the same thing*." },
+  unverified: { title: "🤔 *Hmm, I can't confirm this yet*", lead: "" },
+  "mostly-true": { title: "👍 *This one's mostly real*", lead: "Most of it *lines up with trusted news reports*." },
+  true: { title: "🎉 *Good news, this one's real!*", lead: "Trusted news outlets are *reporting the same thing*." },
+};
+
+/** What to do, when the check didn't write its own advice. */
+const ADVICE: Record<VerdictLabel, string> = {
+  false: "🙅 Please don't forward this one.",
+  "partly-false": "🙅 Best not to forward it as it is.",
+  unverified: "⏳ Hold off on sharing until a trusted outlet confirms it.",
+  "mostly-true": "👍 It's fine to share, just keep the small details in mind.",
+  true: "👍 Go ahead, it's safe to share.",
 };
 
 /** `story`: the news told in a few lines; given for real news only.
@@ -334,19 +360,17 @@ export function messageCheckReply(
   const fc = debunker(report);
 
   // 1. The verdict: "❌ FALSE · 100% fake", what's true, and one thing to do.
-  // Real news: the lead says it and "Also reported by" names who, so the
+  // Real news: the lead says it and "You'll also find it on" names who, so the
   // claim-count reason would only repeat it.
   const said = fc
-    ? `*${fc.by}* has fact-checked this${fc.rating ? ` and rated it “${fc.rating}”` : ""}.`
+    ? `The fact-checkers at *${fc.by}* have already looked into it${fc.rating ? ` and rated it “${fc.rating}”` : ""}.`
     : confirmed || (realNews?.headline && label !== "unverified")
       ? ""
       : report.verdict.reason;
   const para = [open.lead, realNews?.headline, said].filter(Boolean).join(" ");
-  const advice = confirmed
-    ? `👍 ${label === "true" ? "It's safe to share." : "It's mostly safe to share."}`
-    : realNews?.advice[0]
-      ? `✅ ${realNews.advice[0]}`
-      : "";
+  // The check's own advice for news that isn't true ("Don't forward this"):
+  // with the same icon as the fixed advice for that verdict.
+  const advice = !confirmed && realNews?.advice[0] ? `${ADVICE[label].split(" ")[0]} ${realNews.advice[0]}` : ADVICE[label];
   // Real news: the outlets that report it, by name. Fake news a fact-checker
   // settled: a link to that fact-check.
   const reportedBy = confirmed ? outletNames(links.filter((l) => l.kind === "outlet").map((l) => l.source)) : "";
@@ -354,8 +378,8 @@ export function messageCheckReply(
   const first = [
     `${verdictLine(label, pct, fc?.by ?? null)}\n${open.title}`,
     para,
-    reportedBy && `📰 Also reported by ${reportedBy}.`,
-    factCheck && `🔍 Read the fact-check: ${factCheck.url}`,
+    reportedBy && `📰 You'll also find it on ${reportedBy}.`,
+    factCheck && `🔍 Here's their fact-check: ${factCheck.url}`,
     advice,
   ]
     .filter(Boolean)
@@ -402,14 +426,11 @@ export function messageCheckReply(
 /* ---------- a checked news link ---------- */
 
 const LINK_OPENING: Record<VerdictLabel, { title: string; advice: string }> = {
-  false: { title: "🎯 *Hey, you've spotted fake news!*", advice: "✅ Don't forward it." },
-  "partly-false": { title: "⚠️ *Careful: parts of this story are wrong*", advice: "✅ Don't forward it as it is." },
-  unverified: {
-    title: "🔎 *Unconfirmed: treat with caution*",
-    advice: "✅ Don't share it until a trusted news outlet confirms it.",
-  },
-  "mostly-true": { title: "👍 *This story is mostly real*", advice: "👍 It's mostly safe to share." },
-  true: { title: "👍 *Good news: this story is real!*", advice: "👍 It's safe to share." },
+  false: { title: "🚫 *Good catch, this story's fake!*", advice: ADVICE.false },
+  "partly-false": { title: "⚠️ *Careful, parts of this story are wrong*", advice: ADVICE["partly-false"] },
+  unverified: { title: "🤔 *Hmm, I can't confirm this story yet*", advice: ADVICE.unverified },
+  "mostly-true": { title: "👍 *This story's mostly real*", advice: ADVICE["mostly-true"] },
+  true: { title: "🎉 *Good news, this story's real!*", advice: ADVICE.true },
 };
 
 /** `pix`: DailyMattr posts on the same news as the article (for a DailyMattr
@@ -432,7 +453,7 @@ export function linkCheckReply(
   const open = publisher
     ? {
         title: `👍 *This is real news from ${publisher}*`,
-        advice: `👍 It's safe to share. The details are ${publisher}'s own reporting.`,
+        advice: `👍 Go ahead, it's safe to share. The details come from ${publisher}'s own reporting.`,
       }
     : LINK_OPENING[label];
   const head = publisher ? `✅ *REAL NEWS* · from *${publisher}*` : verdictLine(label, pct, fc?.by ?? null);
@@ -447,8 +468,8 @@ export function linkCheckReply(
         `${head}\n${open.title}`,
         `📰 _${report.headline}_`,
         report.verdict.reason,
-        reportedBy && `📰 Also reported by ${reportedBy}.`,
-        factCheck && `🔍 Read the fact-check: ${factCheck.url}`,
+        reportedBy && `📰 You'll also find it on ${reportedBy}.`,
+        factCheck && `🔍 Here's their fact-check: ${factCheck.url}`,
         open.advice,
       ]
         .filter(Boolean)

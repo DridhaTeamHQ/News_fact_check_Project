@@ -7,9 +7,9 @@ export const BOT_NAME = "NIA";
 /** The assistant's full name, shown beside its logo at the top of the chat. */
 export const BOT_TITLE = `${BOT_NAME} - Your AI Assistant`;
 
-export const WELCOME_TEXT = `Hi 👋 I'm *${BOT_NAME}*, your news buddy.\n\nGot a forward that looks fishy? Send it my way, or paste a news link. I'll check the facts and tell you if it's *true or false* ✅❌`;
+export const WELCOME_TEXT = `Hi there 👋 I'm *${BOT_NAME}*, your friendly fact-checker from DailyMattr.\n\nGot a forward that seems a bit off? Just send it to me, or paste a news link, and I'll tell you if it's *real or fake* in about a minute ✅❌`;
 
-export const CHECK_FAILED = "😓 Sorry, I couldn't check that right now. Please try again in a minute.";
+export const CHECK_FAILED = "😓 Sorry, something went wrong on my side. Could you try again in a minute?";
 
 export type ChatButton = {
   label: string; // at most 20 characters (WhatsApp's limit for a link button)
@@ -70,7 +70,7 @@ export type ChatQuestion = { id: string; title: string; description: string };
 
 /** The WhatsApp list message's button text (up to 20 characters). */
 export const QUESTIONS_BUTTON = "Ask about this news";
-export const QUESTIONS_PROMPT = "Want to know more? Pick a question 👇";
+export const QUESTIONS_PROMPT = "Curious to know more? Pick a question 👇";
 
 export type ChatReply = {
   kind: "welcome" | "check" | "answer" | "not-news" | "unsupported" | "error";

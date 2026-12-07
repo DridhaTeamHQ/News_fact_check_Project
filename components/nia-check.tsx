@@ -1013,8 +1013,8 @@ function Result({
   const explanation = paras
     .slice(1)
     .filter((p) => !/^📰 _[\s\S]*_$/.test(p.trim()))
-    .filter((p) => !/^🔍 Read the fact-check:/.test(p.trim())) // the sources list has it
-    .filter((p) => !(correction && /^✅/.test(p.trim())))
+    .filter((p) => !/^🔍 Here's their fact-check:/.test(p.trim())) // the sources list has it
+    .filter((p) => !(correction && /^(✅|🙅|⏳)/u.test(p.trim())))
     .map((p) => shownElsewhere.reduce((acc, x) => acc.replace(x, ""), p).trim())
     .filter((p) => p.replace(/[\s*_~.]/g, "").length > 0)
     .join("\n\n");
