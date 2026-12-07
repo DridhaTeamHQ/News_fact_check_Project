@@ -45,6 +45,8 @@ async function call(path, method, body) {
   // Pinnacle reports some failures (a wrong API key, for one) as HTTP 200
   // with {"status":"FAILED","message":…} in the body.
   const refused = /^fail/i.test(String(json?.status ?? "")) || Boolean(json?.error);
+  // getwebhook on a number with none set: 404 "No callback URL found".
+  if (path === "getwebhook" && res.status === 404 && /no callback url/i.test(text)) return { webhook_url: null, headers: {} };
   if (!res.ok || refused) throw new Error(`${method} ${path} failed: ${res.status} ${(json?.message ?? text).toString().slice(0, 300)}`);
   return json ?? text;
 }
