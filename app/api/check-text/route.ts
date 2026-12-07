@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   if (text.length < 15) return error("Paste the full message: it's too short to check.", 400);
   if (text.length > 5000) return error("That's too long. Paste one message of up to 5,000 characters.", 400);
 
-  const hit = body.force ? null : getCachedTextCheck(text);
+  const hit = body.force ? null : await getCachedTextCheck(text);
   if (hit) return Response.json(hit);
 
   try {

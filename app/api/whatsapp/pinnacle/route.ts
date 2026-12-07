@@ -13,6 +13,7 @@ import {
   verifyWebhook,
   type Incoming,
 } from "@/lib/pinnacle";
+import { sharedStoreConfigured } from "@/lib/shared-store";
 import { endWork, firstTime, lastChecked, setLastChecked, startWork, withinHourlyLimit } from "@/lib/whatsapp-state";
 
 /* Pinnacle's callback URL: every WhatsApp message a person sends to the
@@ -43,12 +44,12 @@ const logError = (what: string) => (err: unknown) =>
 
 /** Answer one message: dedupe, rate-limit, run NIA, send the replies in order. */
 async function handle(m: Incoming): Promise<void> {
-  if (!firstTime(m.messageId)) return; // a retried callback
-  if (!withinHourlyLimit(m.from, hourlyLimit())) {
+  if (!(await firstTime(m.messageId))) return; // a retried callback, or one another copy took
+  if (!(await withinHourlyLimit(m.from, hourlyLimit()))) {
     await sendText(m.from, TOO_MANY, m.messageId).catch(logError("rate limit reply"));
     return;
   }
-  if (!startWork(m.from)) {
+  if (!(await startWork(m.from))) {
     await sendText(m.from, BUSY, m.messageId).catch(logError("busy reply"));
     return;
   }
@@ -59,7 +60,7 @@ async function handle(m: Incoming): Promise<void> {
       type: m.type,
       // A question goes with the news it is about, so it can be checked again
       // if this server no longer has that news.
-      text: m.type === "question" ? (lastChecked(m.from) ?? "") : m.text,
+      text: m.type === "question" ? ((await lastChecked(m.from)) ?? "") : m.text,
       questionId: m.questionId,
       userId: m.from,
       messageId: m.messageId,
@@ -69,7 +70,7 @@ async function handle(m: Incoming): Promise<void> {
       if (!ready) await sendText(m.from, CHECKING).catch(logError("checking reply"));
     }
     const { reply } = await work;
-    if (reply.kind === "check") setLastChecked(m.from, m.text);
+    if (reply.kind === "check") await setLastChecked(m.from, m.text);
     // Each message on its own: one that fails doesn't stop the rest.
     let sent = 0;
     for (const [i, message] of reply.messages.entries()) {
@@ -87,7 +88,7 @@ async function handle(m: Incoming): Promise<void> {
     logError(`reply to ${masked(m.from)}`)(err);
     await sendText(m.from, CHECK_FAILED, m.messageId).catch(logError("failure reply"));
   } finally {
-    endWork(m.from);
+    await endWork(m.from);
   }
 }
 
@@ -95,7 +96,12 @@ async function handle(m: Incoming): Promise<void> {
  * custom header or ?token=). */
 export async function GET(request: Request) {
   if (!verifyWebhook(request)) return new Response("Forbidden", { status: 403 });
-  return Response.json({ ok: true, service: "NIA WhatsApp webhook", sending: sendConfigured() });
+  return Response.json({
+    ok: true,
+    service: "NIA WhatsApp webhook",
+    sending: sendConfigured(),
+    sharedStore: sharedStoreConfigured(),
+  });
 }
 
 export async function POST(request: Request) {

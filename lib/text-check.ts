@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { runFactCheck, type FactCheckReport, type NewsInput } from "./factcheck";
 import { isAsianet } from "./outlets";
 import { getPixPost, listPixPosts, pixConfigured, type PixPostSummary } from "./pix";
+import { getJSON, setJSON } from "./shared-store";
 import { embedTexts } from "./shortly/embeddings";
 import { factCheckModel } from "./shortly/fact-check";
 import { significantTokens } from "./shortly/related-sources";
@@ -308,17 +309,16 @@ function scoresOf(report: FactCheckReport): TextScores {
 
 /* ---------- cache ---------- */
 
-const TTL_MS = 6 * 60 * 60 * 1000;
-type Entry = { at: number; result: TextCheckResult };
-const g = globalThis as typeof globalThis & { __textChecks?: Map<string, Entry> };
-const cache = (g.__textChecks ??= new Map<string, Entry>());
-// "v2:": results saved before scores and advice existed are not reused.
-const keyOf = (text: string) => createHash("sha256").update("v2:" + text.toLowerCase().replace(/\s+/g, " ").trim()).digest("hex");
+/* Finished checks, for 6 hours, in the shared store (lib/shared-store.ts):
+ * the same forward gets the same answer from every copy of the app. */
+const TTL_S = 6 * 60 * 60;
+// "v3:": results saved before the friendlier verdict wording are not reused.
+const keyOf = (text: string) =>
+  "textcheck:" + createHash("sha256").update("v3:" + text.toLowerCase().replace(/\s+/g, " ").trim()).digest("hex");
 
-export function getCachedTextCheck(text: string): TextCheckResult | null {
-  const hit = cache.get(keyOf(text));
-  if (!hit || Date.now() - hit.at > TTL_MS) return null;
-  return { ...hit.result, cached: true };
+export async function getCachedTextCheck(text: string): Promise<TextCheckResult | null> {
+  const hit = await getJSON<TextCheckResult>(keyOf(text));
+  return hit ? { ...hit, cached: true } : null;
 }
 
 /* ---------- the check ---------- */
@@ -402,8 +402,6 @@ export async function checkText(text: string): Promise<TextCheckResult> {
   }
 
   const result: TextCheckResult = { claim: headline, topic, report, scores: scoresOf(report), pix, links, realNews };
-  cache.delete(keyOf(text));
-  cache.set(keyOf(text), { at: Date.now(), result });
-  if (cache.size > 200) cache.delete(cache.keys().next().value!);
+  await setJSON(keyOf(text), result, TTL_S);
   return result;
 }

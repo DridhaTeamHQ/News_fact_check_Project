@@ -203,7 +203,7 @@ async function check(
     // A fake or unconfirmed article: only DailyMattr stories on that exact thing.
     const real = isReal(report.verdict.label);
     const pix = report.pixId || real ? matched : await relatedToClaim(report.headline, report.verdict.label, matched);
-    const saved = rememberLink(link, report, o.userId);
+    const saved = await rememberLink(link, report, o.userId);
     const story = real ? await tellNews(saved.news) : null;
     return {
       reply: withQuestions(linkCheckReply(report, o.messageId, pix, story, o.related ? around : []), saved.questions),
@@ -214,7 +214,7 @@ async function check(
       views: viewsFor(saved.contextId, saved.news.verdict),
     };
   }
-  const checked = (!o.force && getCachedTextCheck(text)) || (await checkText(text));
+  const checked = (!o.force && (await getCachedTextCheck(text))) || (await checkText(text));
   const topic = topicOf(checked, text);
   const result = { ...checked, topic: topic ?? "news" };
   // True news: its own coverage. Fake or unconfirmed: only DailyMattr news on
@@ -225,7 +225,7 @@ async function check(
     real ? result : relatedToClaim(result.claim, label, result.pix).then((pix) => ({ ...result, pix })),
     o.related ? dailyMattrAround(result.claim, claimsOf(result.report.claims)) : Promise.resolve([] as PixMatch[]),
   ]);
-  const saved = rememberMessage(text, result, o.userId);
+  const saved = await rememberMessage(text, result, o.userId);
   const story = real ? await tellNews(saved.news) : null;
   return {
     reply: withQuestions(messageCheckReply(shown, o.messageId, story, related), saved.questions),
@@ -249,7 +249,7 @@ export async function respond(body: unknown): Promise<{ reply: ChatReply; status
   // "current news" that typed questions are about.
   const userId = typeof b.userId === "string" && b.userId.trim() ? b.userId.trim().slice(0, 200) : undefined;
   const ok = (reply: ChatReply) => ({ reply, status: 200 });
-  const answerAbout = async (news: NonNullable<ReturnType<typeof currentNews>>) => {
+  const answerAbout = async (news: NonNullable<Awaited<ReturnType<typeof currentNews>>>) => {
     try {
       return ok({ kind: "answer", messages: [{ text: await answerTyped(news, text), ...(messageId ? { replyTo: messageId } : {}) }] });
     } catch (err) {
@@ -284,7 +284,7 @@ export async function respond(body: unknown): Promise<{ reply: ChatReply; status
 
   const link = linkOf(text);
   // A question about the news already in this chat: answer it from that news.
-  const news = link ? null : currentNews(userId);
+  const news = link ? null : await currentNews(userId);
   if (news && (text.length < MIN_LENGTH || (text.length <= 300 && QUESTION_LIKE.test(text) && (await isAboutCurrentNews(news, text))))) {
     return answerAbout(news);
   }
