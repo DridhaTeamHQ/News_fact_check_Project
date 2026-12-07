@@ -1,0 +1,113 @@
+import { after } from "next/server";
+import { respond } from "@/lib/chat";
+import { CHECK_FAILED } from "@/lib/chat-text";
+import {
+  markRead,
+  masked,
+  parseWebhook,
+  sendConfigured,
+  sendQuestionList,
+  sendReply,
+  sendText,
+  verifyWebhook,
+  type Incoming,
+} from "@/lib/pinnacle";
+import { endWork, firstTime, lastChecked, setLastChecked, startWork, withinHourlyLimit } from "@/lib/whatsapp-state";
+
+/* Pinnacle's callback URL: every WhatsApp message a person sends to the
+ * number arrives here. Register https://<domain>/api/whatsapp/pinnacle with
+ * the custom header `x-nia-token: <PINNACLE_WEBHOOK_TOKEN>` (or append
+ * ?token=<PINNACLE_WEBHOOK_TOKEN> to the URL). The same number sends
+ * promotions: replies to those and opt-outs are skipped (lib/pinnacle.ts).
+ * The request is answered 200 at once; the check (30–70 seconds) runs after
+ * the response, and the replies go back through Pinnacle's send API
+ * (lib/pinnacle.ts). Needs one long-running server process: see docs/chat-api.md. */
+
+/** Room for a new check plus sending its replies. */
+export const maxDuration = 300;
+
+/** A message whose reply isn't ready by then gets "Checking this…" first. */
+const ACK_AFTER_MS = 4000;
+
+const CHECKING = "🔍 Checking this for you… it takes about a minute.";
+const BUSY = "⏳ I'm still checking your last message. Send this one again once I've replied 🙏";
+const TOO_MANY = "🙏 You've sent a lot of messages this hour. Please try again a little later.";
+
+const hourlyLimit = () => Number(process.env.WHATSAPP_HOURLY_LIMIT) || 30;
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+const logError = (what: string) => (err: unknown) =>
+  console.error(`[whatsapp] ${what}`, err instanceof Error ? err.message : err);
+
+/** Answer one message: dedupe, rate-limit, run NIA, send the replies in order. */
+async function handle(m: Incoming): Promise<void> {
+  if (!firstTime(m.messageId)) return; // a retried callback
+  if (!withinHourlyLimit(m.from, hourlyLimit())) {
+    await sendText(m.from, TOO_MANY, m.messageId).catch(logError("rate limit reply"));
+    return;
+  }
+  if (!startWork(m.from)) {
+    await sendText(m.from, BUSY, m.messageId).catch(logError("busy reply"));
+    return;
+  }
+  const started = Date.now();
+  try {
+    await markRead(m.messageId);
+    const work = respond({
+      type: m.type,
+      // A question goes with the news it is about, so it can be checked again
+      // if this server no longer has that news.
+      text: m.type === "question" ? (lastChecked(m.from) ?? "") : m.text,
+      questionId: m.questionId,
+      userId: m.from,
+      messageId: m.messageId,
+    });
+    if (m.type === "text") {
+      const ready = await Promise.race([work.then(() => true, () => true), sleep(ACK_AFTER_MS).then(() => false)]);
+      if (!ready) await sendText(m.from, CHECKING).catch(logError("checking reply"));
+    }
+    const { reply } = await work;
+    if (reply.kind === "check") setLastChecked(m.from, m.text);
+    for (const message of reply.messages) await sendReply(m.from, message);
+    if (reply.questions?.length) await sendQuestionList(m.from, reply.questions);
+    console.log(`[whatsapp] ${masked(m.from)} ${m.type} → ${reply.kind} in ${Math.round((Date.now() - started) / 1000)}s`);
+  } catch (err) {
+    logError(`reply to ${masked(m.from)}`)(err);
+    await sendText(m.from, CHECK_FAILED, m.messageId).catch(logError("failure reply"));
+  } finally {
+    endWork(m.from);
+  }
+}
+
+/** A check that the URL is reachable and the token is right (send it as the
+ * custom header or ?token=). */
+export async function GET(request: Request) {
+  if (!verifyWebhook(request)) return new Response("Forbidden", { status: 403 });
+  return Response.json({ ok: true, service: "NIA WhatsApp webhook", sending: sendConfigured() });
+}
+
+export async function POST(request: Request) {
+  if (!process.env.PINNACLE_WEBHOOK_TOKEN) {
+    return Response.json({ error: "PINNACLE_WEBHOOK_TOKEN is not set in .env." }, { status: 503 });
+  }
+  if (!verifyWebhook(request)) return Response.json({ error: "Not authorised." }, { status: 401 });
+  const raw = await request.text();
+
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return Response.json({ error: "Send a JSON body." }, { status: 400 });
+  }
+
+  const messages = parseWebhook(body);
+  if (messages.length && !sendConfigured()) {
+    console.error("[whatsapp] PINNACLE_PHONE_NUMBER_ID / PINNACLE_API_KEY not set: replies can't be sent");
+  }
+  for (const m of messages) {
+    if (m.skip) console.log(`[whatsapp] ${masked(m.from)} ${m.skip}: left for promotions, not answered`);
+    else after(() => handle(m));
+  }
+  return Response.json({ ok: true, received: messages.length });
+}

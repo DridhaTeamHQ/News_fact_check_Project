@@ -210,11 +210,38 @@ A new check takes **30–70 seconds**. The same forward again within 6 hours tak
 
   Three link buttons on one message, as in the demo, need an approved message template.
 
+## WhatsApp through Pinnacle (built in)
+
+This app can talk to WhatsApp itself, through Pinnacle, with no separate bot: `app/api/whatsapp/pinnacle/route.ts` is the callback URL, and `lib/pinnacle.ts` sends the replies.
+
+Register the webhook with Pinnacle (Partners API v3 `POST /v3/{phone_number_id}/setwebhook`):
+
+```bash
+node --env-file=.env scripts/pinnacle-webhook.mjs get     # what is set now
+node --env-file=.env scripts/pinnacle-webhook.mjs set https://<domain>/api/whatsapp/pinnacle
+```
+
+`set` sends `{ "webhook_url": "<url>", "headers": { "x-nia-token": "<PINNACLE_WEBHOOK_TOKEN>" } }`; Pinnacle sends those headers with every callback. A number has one webhook, so `set` stops if another URL is already registered (another system may rely on it) unless you add `--replace`.
+
+- **Settings**: `PINNACLE_PHONE_NUMBER_ID`, `PINNACLE_API_KEY` (the number's WABA key, the same one promotions use), `PINNACLE_WEBHOOK_TOKEN`, and optionally `PINNACLE_WEBHOOK_HEADER`, `PINNACLE_API_URL`, `WHATSAPP_HOURLY_LIMIT` and `PINNACLE_DRY_RUN` (see `.env.example`).
+- **Format**: Pinnacle relays Meta's Cloud API webhook payload unchanged ("Pinnacle WhatsApp Solution Cloud Callback API V3"): `entry[].changes[].value.messages[]` for incoming messages, `statuses[]` for outgoing ones. Replies go to `POST https://partnersv1.pinbot.ai/v3/{phone_number_id}/messages` with an `apikey` header and Cloud API message bodies ("Partners API Documentation Version 3").
+- **Shared with promotions**: Pinnacle relays every incoming and outgoing message on the number, so not every callback is for NIA. Template quick-reply buttons, reply buttons and list rows that aren't NIA's questions, and opt-outs (`STOP`, `unsubscribe`, `opt out`, …) are skipped: not answered, not marked read. Campaign delivery and read updates are ignored. Pinnacle confirms the webhook doesn't change campaign reports, the panel's chat inbox or opt-out handling.
+- **Verification**: a callback is accepted with the token in the `x-nia-token` header (or as `?token=`). Pinnacle doesn't sign callbacks. A GET with the token answers `{ ok, sending }`, to check the URL is reachable.
+- **Not in Pinnacle's docs**: link-button (`cta_url`) messages and the typing indicator. If Pinnacle refuses a link button, the message goes as plain text with the link written out; if it refuses the typing indicator, plain read receipts are sent from then on.
+- **What happens to a message**: the callback is answered `200` at once. Then, after the response:
+  1. A retried callback (same message id) is ignored.
+  2. A person over `WHATSAPP_HOURLY_LIMIT` messages this hour is asked to wait. A person whose last message is still being checked is asked to send the new one again later.
+  3. The message is marked read (and the typing indicator shown, where Pinnacle allows it).
+  4. NIA's reply is built by `respond()` (the same as `/api/v1/chat`). If it isn't ready after 4 seconds, "Checking this for you…" is sent first.
+  5. The replies are sent in order: one link button as a `cta_url` message (with the DailyMattr photo as its header), several links as `plainText`, then the follow-up questions as a list message. A tapped question is sent to `respond()` with the person's last checked forward or link, so it still gets an answer after a restart.
+- **Testing without sending**: `PINNACLE_DRY_RUN=true` logs each outgoing message body instead of sending it.
+- **Hosting**: one always-on Node process (`npm run build && npm start` under pm2 in fork mode, or systemd), behind HTTPS. Not a cluster and not serverless: the checks, chat memory and rate limits live in that process's memory.
+
 ## Good to know
 
 - Each new news item is checked on its own. The only conversation kept is each person's current news (with `userId`), in memory for 24 hours, keyed by a hash of their number.
 - Saved results live in the server's memory and are lost when it restarts.
-- There's no rate limit per user yet. Each new check spends OpenAI credits, so add one in your bot if needed.
+- `/api/v1/chat` has no rate limit per user (the built-in Pinnacle route has one). Each new check spends OpenAI credits, so add one in your bot if needed.
 - Example:
 
   ```bash
