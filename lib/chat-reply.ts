@@ -19,13 +19,16 @@ export type { ChatButton, ChatCheck, ChatMessage, ChatReply };
 
 /* The bot's (NIA's) replies, built from a check result, in the style of the
  * WhatsApp demo. Text uses WhatsApp formatting: *bold*, _italic_. A checked
- * message gets these messages:
+ * message gets at most three messages:
  *   1. the verdict with its percentage ("❌ *FALSE* · 100% fake"), what is
- *      actually true, and what to do; sent as a reply to the reader's message;
- *   2. for real news only, the news itself in a few lines;
- *   3. the articles (what's actually happening), with "Read: …" link buttons:
- *      the first three in the text, and all of them in `sources`, for chats
- *      that can fold the list behind a down arrow.
+ *      actually true, who else reports it or the fact-check, and what to do;
+ *      sent as a reply to the reader's message;
+ *   2. DailyMattr: for real news, the news told in a few lines inside the
+ *      DailyMattr card (photo, "Read on DailyMattr"); for other news, the
+ *      DailyMattr story on that exact thing, when there is one;
+ *   3. "More from DailyMattr": up to three other DailyMattr stories on the
+ *      news or its topic, each with its link (all in `sources`, for chats
+ *      that can fold the list behind a down arrow).
  * Nothing here calls a model: the wording comes from the check itself, and
  * the news story is written before (lib/chat-followup.ts). */
 
@@ -213,6 +216,61 @@ const LEAD_INTRO: Record<VerdictLabel, string> = {
 const sameTitle = (a: string, b: string) =>
   a.toLowerCase().replace(/\W+/g, " ").trim() === b.toLowerCase().replace(/\W+/g, " ").trim();
 
+/* ---------- DailyMattr: the story, and more from DailyMattr ---------- */
+
+const CARD_MAX = 1000; // WhatsApp's 1,024-character body for a link-button message, with room to spare
+const MORE_MAX = 3;
+const DAY_MS = 86_400_000;
+const RELATED_MAX_AGE_DAYS = 60;
+
+const ageInDays = (p: PixPostSummary) => {
+  const t = p.published_at ? Date.parse(p.published_at) : NaN;
+  return Number.isFinite(t) ? (Date.now() - t) / DAY_MS : Infinity;
+};
+
+/** Real news told in a few lines: inside the DailyMattr card when there is
+ * one (photo, story, "Read on DailyMattr"), else a message of its own. */
+function storyMessages(story: string, lead: PixMatch | undefined): ChatMessage[] {
+  const told = `📰 *What happened*\n\n${story}`;
+  if (!lead) return [message(told)];
+  const withCard = `${told}\n\n📲 *Full story on DailyMattr* 👇`;
+  if (withCard.length <= CARD_MAX) {
+    const m = message(withCard, [{ label: "Read on DailyMattr", url: dailyMattrUrl(lead)! }]);
+    if (lead.image && isPublicUrl(lead.image)) m.image = lead.image;
+    return [m];
+  }
+  return [message(told), dailyMattrCard(lead, LEAD_INTRO.true)];
+}
+
+/** "More from DailyMattr": up to three other DailyMattr stories on this news
+ * or its topic, each a headline with its link. Not the lead, no repeats, and
+ * nothing old (an old story on the same subject is a different story). */
+function moreFromDailyMattr(related: PixMatch[], lead: PixMatch | undefined, emoji: string): ChatMessage | null {
+  const items = related
+    .filter((p) => dailyMattrUrl(p) && p.id !== lead?.id && (!lead || !sameTitle(p.headline, lead.headline)))
+    .filter((p) => ageInDays(p) <= RELATED_MAX_AGE_DAYS)
+    .filter((p, i, all) => all.findIndex((q) => sameTitle(q.headline, p.headline)) === i)
+    .slice(0, MORE_MAX)
+    // The closest three, newest first.
+    .sort((a, b) => ageInDays(a) - ageInDays(b));
+  if (!items.length) return null;
+  const intro = lead ? "📲 *More from DailyMattr*" : "📲 *Related on DailyMattr*";
+  const m = message(
+    `${intro} 👇\n\n${items.map((p) => `${emoji} *${p.headline}*`).join("\n\n")}`,
+    items.map((p) => ({ label: headlineLabel(p.headline), url: dailyMattrUrl(p)! })),
+  );
+  // WhatsApp gets the headlines with their links written out (one link
+  // button per message), the first one shown with its preview.
+  m.plainText = `${intro} 👇\n\n${items.map((p) => `${emoji} *${p.headline}*\n${dailyMattrUrl(p)}`).join("\n\n")}`;
+  return withSources(m, intro, items.map((p) => ({ title: p.headline, source: "DailyMattr", url: dailyMattrUrl(p)! })), !lead);
+}
+
+/** Outlets that report the same news, by name: "NDTV, Mint and The Hindu". */
+function outletNames(names: string[]): string {
+  const list = [...new Set(names.map((n) => shortSource(n).trim()).filter(Boolean))].slice(0, 3);
+  return list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
 /* ---------- fixed replies ---------- */
 
 export function welcomeReply(): ChatReply {
@@ -260,12 +318,14 @@ const OPENING: Record<VerdictLabel, { title: string; lead: string }> = {
   true: { title: "👍 *Good news: this one is real!*", lead: "Trusted sources *report the same thing*." },
 };
 
-/** Real news, told in a few lines (written in lib/chat-followup.ts): its own
- * message, after the verdict and before the articles. */
-const storyMessage = (story: string) => message(`📰 *Here's the news*\n\n${story}`);
-
-/** `story`: the news told in a few lines; given for real news only. */
-export function messageCheckReply(result: TextCheckResult, replyTo?: string, story?: string | null): ChatReply {
+/** `story`: the news told in a few lines; given for real news only.
+ * `related`: other DailyMattr stories on this news or its topic. */
+export function messageCheckReply(
+  result: TextCheckResult,
+  replyTo?: string,
+  story?: string | null,
+  related: PixMatch[] = [],
+): ChatReply {
   const { report, realNews, links, pix, scores } = result;
   const label = report.verdict.label;
   const confirmed = isConfirmed(label);
@@ -274,9 +334,11 @@ export function messageCheckReply(result: TextCheckResult, replyTo?: string, sto
   const fc = debunker(report);
 
   // 1. The verdict: "❌ FALSE · 100% fake", what's true, and one thing to do.
+  // Real news: the lead says it and "Also reported by" names who, so the
+  // claim-count reason would only repeat it.
   const said = fc
     ? `*${fc.by}* has fact-checked this${fc.rating ? ` and rated it “${fc.rating}”` : ""}.`
-    : realNews?.headline && label !== "unverified"
+    : confirmed || (realNews?.headline && label !== "unverified")
       ? ""
       : report.verdict.reason;
   const para = [open.lead, realNews?.headline, said].filter(Boolean).join(" ");
@@ -285,73 +347,32 @@ export function messageCheckReply(result: TextCheckResult, replyTo?: string, sto
     : realNews?.advice[0]
       ? `✅ ${realNews.advice[0]}`
       : "";
-  const first = [verdictLine(label, pct, fc?.by ?? null), open.title, para, advice].filter(Boolean).join("\n\n");
+  // Real news: the outlets that report it, by name. Fake news a fact-checker
+  // settled: a link to that fact-check.
+  const reportedBy = confirmed ? outletNames(links.filter((l) => l.kind === "outlet").map((l) => l.source)) : "";
+  const factCheck = fc ? links.find((l) => l.kind === "fact-check" && isPublicUrl(l.url)) : undefined;
+  const first = [
+    `${verdictLine(label, pct, fc?.by ?? null)}\n${open.title}`,
+    para,
+    reportedBy && `📰 Also reported by ${reportedBy}.`,
+    factCheck && `🔍 Read the fact-check: ${factCheck.url}`,
+    advice,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const messages = [message(first, [], replyTo)];
 
-  // 2. Real news: the news itself, in a few lines.
-  if (story) messages.push(storyMessage(story));
-
-  // 3. DailyMattr first: when a DailyMattr post covers this same news, it gets
-  //    a message of its own (photo, headline, story, button).
+  // 2. DailyMattr: real news told in a few lines inside the DailyMattr card
+  //    (photo, story, "Read on DailyMattr"); fake or unconfirmed news gets the
+  //    DailyMattr story on that exact thing, when there is one.
   const lead = leadStory(pix);
-  if (lead) messages.push(dailyMattrCard(lead, LEAD_INTRO[label]));
+  if (story) messages.push(...storyMessages(story, lead));
+  else if (lead) messages.push(dailyMattrCard(lead, LEAD_INTRO[label]));
 
-  // 4. Then the articles, each a headline with a "Read: …" button.
-  //    True news: this story's own coverage (other DailyMattr posts on it, then
-  //    other outlets), nothing else. Fake or unconfirmed: only the DailyMattr
-  //    stories about that exact thing (lib/chat.ts filters them), or nothing.
+  // 3. More from DailyMattr: other DailyMattr stories on this news or topic.
   const topic = result.topic && result.topic !== "news" ? result.topic : null;
-  const emoji = (topic && TOPIC_EMOJI[topic]) || "📰";
-  const asStory = (p: PixPostSummary) => ({
-    line: `${emoji} *${p.headline}*`,
-    title: p.headline,
-    source: "DailyMattr",
-    label: headlineLabel(p.headline),
-    url: dailyMattrUrl(p),
-  });
-  const others = pix.filter((p) => p.id !== lead?.id);
-  const ranked = [...others].sort((a, b) => Number(b.sameStory) - Number(a.sameStory));
-  const candidates = confirmed
-    ? [
-        ...others.filter((p) => p.sameStory).map(asStory),
-        ...links
-          .filter((l) => l.kind !== "dailymattr")
-          .map((l) => ({
-            line: `📰 *${l.title}* · ${l.source}`,
-            title: l.title,
-            source: l.source,
-            label: readLabel(shortSource(l.source)),
-            url: l.url,
-          })),
-      ]
-    : ranked.map(asStory);
-  const all = candidates
-    .filter((s): s is typeof s & { url: string } => s.url !== null)
-    .filter((s) => !lead || !sameTitle(s.title, lead.headline))
-    .filter((s, i, list) => list.findIndex((t) => t.url === s.url || sameTitle(t.title, s.title)) === i);
-  const shown = all.slice(0, MAX_BUTTONS);
-  if (shown.length) {
-    const intro = confirmed
-      ? lead
-        ? "Also reported by"
-        : story
-          ? "Read the full story"
-          : "Here's the full story"
-      : lead
-        ? "More on this"
-        : "Here's what's *actually* happening";
-    messages.push(
-      withSources(
-        message(
-          `${intro} 👇\n\n${shown.map((s) => s.line).join("\n\n")}`,
-          shown.map((s) => ({ label: s.label, url: s.url })),
-        ),
-        intro,
-        all,
-        !lead && !story,
-      ),
-    );
-  }
+  const more = moreFromDailyMattr([...pix, ...related], lead, (topic && TOPIC_EMOJI[topic]) || "📰");
+  if (more) messages.push(more);
 
   return {
     kind: "check",
@@ -393,12 +414,14 @@ const LINK_OPENING: Record<VerdictLabel, { title: string; advice: string }> = {
 
 /** `pix`: DailyMattr posts on the same news as the article (for a DailyMattr
  * link, its own post); the reply leads with the closest one. `story`: the
- * news told in a few lines; given for real news only. */
+ * news told in a few lines; given for real news only. `related`: other
+ * DailyMattr stories on this news or its topic. */
 export function linkCheckReply(
   report: NewsCheckResult,
   replyTo?: string,
   pix: PixMatch[] = [],
   story?: string | null,
+  related: PixMatch[] = [],
 ): ChatReply {
   const label = report.verdict.label;
   const pct = percentOf(label, report.claims);
@@ -413,18 +436,40 @@ export function linkCheckReply(
       }
     : LINK_OPENING[label];
   const head = publisher ? `✅ *REAL NEWS* · from *${publisher}*` : verdictLine(label, pct, fc?.by ?? null);
+  const real = isConfirmed(label) || Boolean(publisher);
+  const reportedBy = real
+    ? outletNames(report.sources.filter((s) => !s.primary && !/dailymattr/i.test(s.source)).map((s) => s.source))
+    : "";
+  const factCheck = fc ? report.factChecks.find((f) => f.storyIs !== "unclear" && isPublicUrl(f.url)) : undefined;
   const messages = [
-    message([head, open.title, `📰 _${report.headline}_`, report.verdict.reason, open.advice].join("\n\n"), [], replyTo),
+    message(
+      [
+        `${head}\n${open.title}`,
+        `📰 _${report.headline}_`,
+        report.verdict.reason,
+        reportedBy && `📰 Also reported by ${reportedBy}.`,
+        factCheck && `🔍 Read the fact-check: ${factCheck.url}`,
+        open.advice,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      [],
+      replyTo,
+    ),
   ];
 
-  // 2. Real news: the news itself, in a few lines.
-  if (story) messages.push(storyMessage(story));
-
-  // 3. DailyMattr first, on its own, when it has this news.
+  // 2. DailyMattr: real news told in a few lines inside the DailyMattr card;
+  //    otherwise the DailyMattr story on this news, when there is one.
   const lead = leadStory(pix);
-  if (lead) messages.push(dailyMattrCard(lead, LEAD_INTRO[label]));
+  if (story) messages.push(...storyMessages(story, lead));
+  else if (lead) messages.push(dailyMattrCard(lead, LEAD_INTRO[label]));
 
-  // 4. Then the rest: Asianet Newsable, fact-checkers, other outlets, other DailyMattr posts.
+  // 3. More from DailyMattr.
+  const more = moreFromDailyMattr([...pix, ...related], lead, "📰");
+  if (more) messages.push(more);
+
+  // Every source, for the API's `check.sources`: Asianet Newsable,
+  // fact-checkers, other outlets, other DailyMattr posts.
   const sources = [
     ...report.sources
       .filter((s) => !s.primary && isAsianet(s.url, s.source))
@@ -439,27 +484,6 @@ export function linkCheckReply(
       .filter((p) => p.id !== lead?.id && dailyMattrUrl(p))
       .map((p) => ({ title: p.headline, source: "DailyMattr", url: dailyMattrUrl(p)!, kind: "dailymattr" as const })),
   ].filter((s, i, all) => all.findIndex((t) => t.url === s.url) === i);
-  const others = sources
-    .filter((s) => !lead || !sameTitle(s.title, lead.headline))
-    .filter((s, i, all) => all.findIndex((t) => sameTitle(t.title, s.title)) === i);
-  const shown = others.slice(0, MAX_BUTTONS);
-  if (shown.length) {
-    const intro = isConfirmed(label) || publisher ? "Also reported by" : "Here's what other sources say";
-    messages.push(
-      withSources(
-        message(
-          `${intro} 👇\n\n${shown.map((s) => `📰 *${s.title}* · ${s.source}`).join("\n\n")}`,
-          shown.map((s) => ({
-            label: s.kind === "dailymattr" ? headlineLabel(s.title) : readLabel(shortSource(s.source)),
-            url: s.url,
-          })),
-        ),
-        intro,
-        others,
-        !lead && !story,
-      ),
-    );
-  }
 
   return {
     kind: "check",

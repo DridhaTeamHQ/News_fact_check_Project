@@ -1002,7 +1002,9 @@ function Result({
   // NIA's first message: the verdict line (the badge shows it), a title, the
   // article's headline for a link (shown above), the reason (in the header)
   // and advice. What's left is the explanation.
-  const paras = reply.messages[0]?.text.split(/\n{2,}/).slice(1) ?? [];
+  // The verdict line and the title share the first block ("✅ *TRUE* · …\n👍 *…*").
+  const [verdictBlock = "", ...rest] = reply.messages[0]?.text.split(/\n{2,}/) ?? [];
+  const paras = [...verdictBlock.split("\n").slice(1), ...rest];
   const title = paras[0] ?? "";
   const correction = result.correction;
   // Shown elsewhere, so left out here: the reason (in the header), and with a
@@ -1011,6 +1013,7 @@ function Result({
   const explanation = paras
     .slice(1)
     .filter((p) => !/^📰 _[\s\S]*_$/.test(p.trim()))
+    .filter((p) => !/^🔍 Read the fact-check:/.test(p.trim())) // the sources list has it
     .filter((p) => !(correction && /^✅/.test(p.trim())))
     .map((p) => shownElsewhere.reduce((acc, x) => acc.replace(x, ""), p).trim())
     .filter((p) => p.replace(/[\s*_~.]/g, "").length > 0)

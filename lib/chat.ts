@@ -179,7 +179,9 @@ const isReal = (label: string) => label === "true" || label === "mostly-true";
 async function check(
   text: string,
   link: string | null,
-  o: { force?: boolean; userId?: string; messageId?: string },
+  /** `related`: also find other DailyMattr stories on the news or its topic,
+   * for the chat's "More from DailyMattr" (the website finds its own). */
+  o: { force?: boolean; userId?: string; messageId?: string; related?: boolean },
 ): Promise<{
   reply: ChatReply;
   news: CheckContext;
@@ -192,15 +194,19 @@ async function check(
 }> {
   if (link) {
     const report = await checkNews({ url: link, force: o.force });
-    // DailyMattr's post on this news: the link's own post, or a match.
-    const matched = report.pixId ? await ownPost(report.pixId) : await matchDailyMattr(report.headline);
+    // DailyMattr on this news, searched by the words the story keeps using
+    // (the headline's first words alone miss stories like "India's big
+    // missile push: Rajnath launches…").
+    const around = report.pixId && !o.related ? [] : await dailyMattrAround(report.headline, claimsOf(report.claims));
+    // DailyMattr's post on this news: the link's own post, or the closest match.
+    const matched = report.pixId ? await ownPost(report.pixId) : around;
     // A fake or unconfirmed article: only DailyMattr stories on that exact thing.
     const real = isReal(report.verdict.label);
     const pix = report.pixId || real ? matched : await relatedToClaim(report.headline, report.verdict.label, matched);
     const saved = rememberLink(link, report, o.userId);
     const story = real ? await tellNews(saved.news) : null;
     return {
-      reply: withQuestions(linkCheckReply(report, o.messageId, pix, story), saved.questions),
+      reply: withQuestions(linkCheckReply(report, o.messageId, pix, story, o.related ? around : []), saved.questions),
       news: saved.news,
       story,
       claims: claimsOf(report.claims),
@@ -215,11 +221,14 @@ async function check(
   // that exact thing, or none.
   const label = result.report.verdict.label;
   const real = isReal(label);
-  const shown = real ? result : { ...result, pix: await relatedToClaim(result.claim, label, result.pix) };
+  const [shown, related] = await Promise.all([
+    real ? result : relatedToClaim(result.claim, label, result.pix).then((pix) => ({ ...result, pix })),
+    o.related ? dailyMattrAround(result.claim, claimsOf(result.report.claims)) : Promise.resolve([] as PixMatch[]),
+  ]);
   const saved = rememberMessage(text, result, o.userId);
   const story = real ? await tellNews(saved.news) : null;
   return {
-    reply: withQuestions(messageCheckReply(shown, o.messageId, story), saved.questions),
+    reply: withQuestions(messageCheckReply(shown, o.messageId, story, related), saved.questions),
     news: saved.news,
     story,
     claims: claimsOf(result.report.claims),
@@ -282,7 +291,7 @@ export async function respond(body: unknown): Promise<{ reply: ChatReply; status
   if (!link && text.length < MIN_LENGTH) return ok(notNewsReply(messageId));
 
   try {
-    return ok((await check(text, link, { force, userId, messageId })).reply);
+    return ok((await check(text, link, { force, userId, messageId, related: true })).reply);
   } catch (err) {
     // No news in it ("who is Piyush Goyal"): about the chat's news, if there is some.
     if (err instanceof NotNewsError) return news ? answerAbout(news) : ok(notNewsReply(messageId));
@@ -332,6 +341,21 @@ function topicKeywords(headline: string, claims: PageClaim[]): string[] {
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
     .slice(0, RELATED_PROBES)
     .map(([w]) => w);
+}
+
+const AROUND_MAX = 9;
+
+/** DailyMattr stories on this news or a nearby topic, closest first: the
+ * same search as the website's related row. Never fails or holds the reply
+ * up for long: none then. */
+function dailyMattrAround(headline: string, claims: PageClaim[]): Promise<PixMatch[]> {
+  // Searched by the story's subject words, compared by headline: a headline
+  // against headlines keeps "same story" as strict as the check's own match.
+  return within(
+    matchDailyMattr(headline, topicKeywords(headline, claims), { max: AROUND_MAX, maxDistance: RELATED_DISTANCE }),
+    RELATED_TIMEOUT_MS,
+    [],
+  );
 }
 
 /** The fact-check box on the home page: the same check as the chat, plus the
