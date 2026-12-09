@@ -31,6 +31,8 @@ export type Incoming = {
   type: string; // "text", "question", or a media type ("image", …)
   text: string;
   questionId?: string;
+  /** A photo: its media id (download it with downloadMedia), type and caption. */
+  media?: { id: string; mimeType: string; caption: string };
   /** Not for NIA: the number also sends promotions, and replies to them
    * (template buttons, other buttons, STOP and the like) are left to the
    * promotions side. Skipped messages are not answered or marked read. */
@@ -106,6 +108,17 @@ export function parseWebhook(body: unknown): Incoming[] {
       } else if (type === "button") {
         // A quick-reply button on a template message: NIA sends no templates.
         out.push({ from, messageId, type: "text", text: str(obj(m.button).text), skip: "promotion-reply" });
+      } else if (type === "image") {
+        const image = obj(m.image);
+        const id = str(image.id);
+        const caption = str(image.caption);
+        out.push({
+          from,
+          messageId,
+          type,
+          text: caption,
+          ...(id ? { media: { id, mimeType: str(image.mime_type) || "image/jpeg", caption } } : {}),
+        });
       } else if (MEDIA.has(type)) {
         out.push({ from, messageId, type, text: "" });
       }
@@ -256,6 +269,29 @@ export async function sendQuestionList(to: string, questions: ChatQuestion[]): P
       },
     },
   });
+}
+
+const MEDIA_MAX_BYTES = 10 * 1024 * 1024;
+
+/** A photo someone sent, from Pinnacle: POST …/downloadMedia/{id} answers with
+ * the file itself. Throws when it can't be fetched. */
+export async function downloadMedia(mediaId: string): Promise<{ bytes: Buffer; mimeType: string }> {
+  const id = process.env.PINNACLE_PHONE_NUMBER_ID;
+  const apiKey = process.env.PINNACLE_API_KEY;
+  if (!id || !apiKey) throw new Error("PINNACLE_PHONE_NUMBER_ID or PINNACLE_API_KEY is not set");
+  const base = (process.env.PINNACLE_API_URL || "https://partnersv1.pinbot.ai/v3").replace(/\/+$/, "");
+  const res = await fetch(
+    `${base}/downloadMedia/${encodeURIComponent(mediaId)}?phone_number_id=${encodeURIComponent(id)}`,
+    { method: "POST", headers: { apikey: apiKey }, signal: AbortSignal.timeout(30_000) },
+  );
+  const mimeType = (res.headers.get("content-type") ?? "").split(";")[0].trim();
+  if (!res.ok || /json|text/.test(mimeType)) {
+    throw new Error(`media download failed: ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.length === 0) throw new Error("media download failed: empty file");
+  if (bytes.length > MEDIA_MAX_BYTES) throw new Error(`media too large: ${bytes.length} bytes`);
+  return { bytes, mimeType };
 }
 
 /** Mark the person's message read and show the typing indicator. Never throws. */

@@ -5,6 +5,9 @@ import {
   linkCheckReply,
   messageCheckReply,
   notNewsReply,
+  PHOTO_UNREADABLE,
+  photoIntro,
+  photoNotNewsReply,
   TOO_LONG,
   UNREADABLE_LINK,
   unsupportedReply,
@@ -26,6 +29,7 @@ import {
   type CheckContext,
 } from "./chat-followup";
 import { checkNews, NewsCheckError } from "./news-check";
+import { readPhoto } from "./photo-check";
 import { dailyMattrUrl, getPixPost } from "./pix";
 import { factCheckModel } from "./shortly/fact-check";
 import { significantTokens } from "./shortly/related-sources";
@@ -237,9 +241,46 @@ async function check(
   };
 }
 
+const PHOTO_MAX_BASE64 = 14_000_000; // about 10 MB of photo
+
+/** A photo: read the claim in it, then check that like a typed forward, with
+ * what was read shown first. `checkedText` is that claim, so a question about
+ * this news later can check it again. */
+async function respondToPhoto(
+  image: { data: string; mimeType: string },
+  caption: string,
+  o: { userId?: string; messageId?: string; force?: boolean },
+): Promise<{ reply: ChatReply; status: number; checkedText?: string }> {
+  let reading;
+  try {
+    if (!image.data || image.data.length > PHOTO_MAX_BASE64) throw new Error("no photo, or too large");
+    reading = await readPhoto(Buffer.from(image.data, "base64"), image.mimeType, caption);
+  } catch (err) {
+    console.error("[chat] photo", err instanceof Error ? err.message : err);
+    return { reply: errorReply(PHOTO_UNREADABLE, o.messageId), status: 200 };
+  }
+  console.log(`[chat] photo: ${reading.description || "?"} → ${reading.news ? "news" : "not news"}`);
+  if (!reading.news) return { reply: photoNotNewsReply(o.messageId), status: 200 };
+  const text = reading.text.slice(0, MAX_LENGTH);
+  try {
+    const { reply } = await check(text, null, { ...o, related: true });
+    const [first, ...rest] = reply.messages;
+    const intro = photoIntro(text);
+    const messages = first
+      ? [{ ...first, text: `${intro}\n\n${first.text}`, ...(first.plainText ? { plainText: `${intro}\n\n${first.plainText}` } : {}) }, ...rest]
+      : rest;
+    return { reply: { ...reply, messages }, status: 200, checkedText: text };
+  } catch (err) {
+    if (err instanceof NotNewsError) return { reply: photoNotNewsReply(o.messageId), status: 200 };
+    console.error("[chat] photo check", err);
+    return { reply: errorReply(CHECK_FAILED, o.messageId), status: 502 };
+  }
+}
+
 /** `body` is the parsed JSON request. `status` is 200 unless the check itself
- * failed (502); the reply always has messages to send. */
-export async function respond(body: unknown): Promise<{ reply: ChatReply; status: number }> {
+ * failed (502); the reply always has messages to send. `checkedText`: for a
+ * photo, the claim read from it (the text to check again for a later question). */
+export async function respond(body: unknown): Promise<{ reply: ChatReply; status: number; checkedText?: string }> {
   const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
   const type = typeof b.type === "string" ? b.type.toLowerCase() : "text";
   const text = typeof b.text === "string" ? b.text.trim() : "";
@@ -277,6 +318,14 @@ export async function respond(body: unknown): Promise<{ reply: ChatReply; status
       console.error("[chat] question", err);
       return { reply: errorReply(CHECK_FAILED, messageId), status: 502 };
     }
+  }
+  if (type === "image" && b.image && typeof b.image === "object") {
+    const image = b.image as Record<string, unknown>;
+    return respondToPhoto(
+      { data: typeof image.data === "string" ? image.data : "", mimeType: typeof image.mimeType === "string" ? image.mimeType : "" },
+      text,
+      { userId, messageId, force },
+    );
   }
   if (type !== "text") return ok(unsupportedReply(type, messageId));
   if (!text || GREETING.test(text)) return ok(welcomeReply());

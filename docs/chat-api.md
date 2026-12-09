@@ -16,6 +16,7 @@ Content-Type: application/json
 |-------------|---------|-------|
 | `text`      | string  | The message text. Up to 5,000 characters. |
 | `type`      | string  | `"text"` (default), `"welcome"`, `"question"` (a follow-up question, see below), or the WhatsApp message type for media: `"image"`, `"video"`, `"audio"`, `"document"`, `"sticker"`, … |
+| `image`     | object  | With `type: "image"`: the photo, as `{ "data": "<base64>", "mimeType": "image/jpeg" }` (JPEG, PNG, WebP or GIF, up to about 10 MB). Send its caption, if any, in `text`. |
 | `questionId`| string  | With `type: "question"`: the `id` of the question the person picked. Optionally send the news it is about in `text` (the forward or link that was checked): if the server no longer has that news, it is checked again and the question still gets its answer. |
 | `userId`    | string  | Recommended. Who is chatting: the sender's WhatsApp number (`wa_id`). With it, NIA remembers the person's latest news and answers their typed questions about it (see "Conversation memory"). Without it, every message stands alone. |
 | `messageId` | string  | Optional. The WhatsApp message id (`wamid…`). The first reply comes back with `replyTo` set to it, so you can send it as a reply to the person's message. |
@@ -28,8 +29,9 @@ What the API does with it:
 | A greeting (`hi`, `hello`, `start`, `help`, …), an empty message, or `type: "welcome"` | `welcome`: the NIA intro |
 | A forward or any news text (15+ characters)      | `check`: the verdict with its percentage; for real news, the news itself and its articles |
 | Only a news link (`https://…` or `www.…`)        | `check`: the article checked against other outlets |
-| An image                                         | `unsupported`: "Checking photos is coming soon" |
-| Other media                                      | `unsupported`: "I can check text messages and news links" |
+| A photo (`type: "image"` with `image`)           | `check`: the claim read from the photo (a screenshot of a forward, a news card, a poster; any language, translated to English) is checked like a forward, and the first message opens with "Here's what I read in your photo". `not-news` when the photo makes no claim (a greeting, a selfie). Whether the picture itself is old or edited is not checked. |
+| `type: "image"` without `image`, or a photo that can't be read | `error`: asks to send the photo again |
+| Other media                                      | `unsupported`: "I can check text messages, photos and news links" |
 | Something with no news in it                     | `not-news`: asks for a forward or a link |
 | A link with no readable article                  | `error`: asks for the article's own page |
 | `type: "question"` with a `questionId`           | `answer`: the answer |
@@ -232,8 +234,9 @@ node --env-file=.env scripts/pinnacle-webhook.mjs set https://<domain>/api/whats
   1. A retried callback (same message id) is ignored.
   2. A person over `WHATSAPP_HOURLY_LIMIT` messages this hour is asked to wait. A person whose last message is still being checked is asked to send the new one again later.
   3. The message is marked read (and the typing indicator shown, where Pinnacle allows it).
-  4. NIA's reply is built by `respond()` (the same as `/api/v1/chat`). If it isn't ready after 4 seconds, "Checking this for you…" is sent first.
-  5. The replies are sent in order: one link button as a `cta_url` message (with the DailyMattr photo as its header), several links as `plainText`, then the follow-up questions as a list message. A tapped question is sent to `respond()` with the person's last checked forward or link, so it still gets an answer after a restart.
+  4. A photo is downloaded from Pinnacle (`POST https://partnersv1.pinbot.ai/v3/downloadMedia/{media_id}?phone_number_id=…` answers with the file) and passed to `respond()` with its caption; the claim read from it is what a later question checks again.
+  5. NIA's reply is built by `respond()` (the same as `/api/v1/chat`). If it isn't ready after 4 seconds, "Checking this for you…" is sent first.
+  6. The replies are sent in order: one link button as a `cta_url` message (with the DailyMattr photo as its header), several links as `plainText`, then the follow-up questions as a list message. A tapped question is sent to `respond()` with the person's last checked forward or link, so it still gets an answer after a restart.
 - **Testing without sending**: `PINNACLE_DRY_RUN=true` logs each outgoing message body instead of sending it.
 - **Hosting**: one always-on Node process (`npm run build && npm start` under pm2 in fork mode, or systemd), behind HTTPS. Not a cluster and not serverless: the checks, chat memory and rate limits live in that process's memory.
 

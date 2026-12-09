@@ -310,10 +310,33 @@ export function notNewsReply(replyTo?: string): ChatReply {
 export function unsupportedReply(type: string, replyTo?: string): ChatReply {
   const text =
     type === "image"
-      ? "📷 I can't check photos *just yet*, but it's coming soon!\n\nFor now, copy the text of the forward and send it to me, or share the news link."
-      : "🙂 For now I can check *text messages* and *news links*.\n\nCopy the text of the forward and send it to me, or share the news link.";
+      ? PHOTO_UNREADABLE
+      : "🙂 For now I can check *text messages*, *photos* and *news links*.\n\nCopy the text of the forward and send it to me, or share the news link.";
   return { kind: "unsupported", messages: [message(text, [], replyTo)] };
 }
+
+/** A photo with no news claim in it (a selfie, a greeting, a meme). */
+export function photoNotNewsReply(replyTo?: string): ChatReply {
+  return {
+    kind: "not-news",
+    messages: [
+      message(
+        "📷 *I couldn't spot any news in this photo*\n\nIf it came with a message, send me that text too, or send the photo again with a caption saying what it claims.\n\n_I can check the news and claims in a photo, but not yet whether the picture itself is old or edited._",
+        [],
+        replyTo,
+      ),
+    ],
+  };
+}
+
+/** Before a photo's check: what NIA read in it, so the reader can tell it
+ * understood the photo. */
+export const photoIntro = (text: string) => `📷 *Here's what I read in your photo:*\n_${clipped(text, 300)}_`;
+
+const clipped = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`);
+
+export const PHOTO_UNREADABLE =
+  "😕 Sorry, I couldn't open that photo. Could you send it again? You can also paste the text of the forward.";
 
 export function errorReply(text: string, replyTo?: string): ChatReply {
   return { kind: "error", messages: [message(text, [], replyTo)] };

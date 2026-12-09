@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { respond } from "@/lib/chat";
 import { CHECK_FAILED } from "@/lib/chat-text";
 import {
+  downloadMedia,
   failedDeliveries,
   markRead,
   masked,
@@ -56,6 +57,14 @@ async function handle(m: Incoming): Promise<void> {
   const started = Date.now();
   try {
     await markRead(m.messageId);
+    // A photo is fetched from Pinnacle first; one that can't be is answered
+    // "couldn't open that photo" by respond().
+    const photo = m.media
+      ? await downloadMedia(m.media.id).catch((err) => {
+          logError(`photo download for ${masked(m.from)}`)(err);
+          return null;
+        })
+      : null;
     const work = respond({
       type: m.type,
       // A question goes with the news it is about, so it can be checked again
@@ -64,13 +73,16 @@ async function handle(m: Incoming): Promise<void> {
       questionId: m.questionId,
       userId: m.from,
       messageId: m.messageId,
+      ...(m.media
+        ? { image: { data: photo?.bytes.toString("base64") ?? "", mimeType: photo?.mimeType || m.media.mimeType } }
+        : {}),
     });
-    if (m.type === "text") {
+    if (m.type === "text" || m.type === "image") {
       const ready = await Promise.race([work.then(() => true, () => true), sleep(ACK_AFTER_MS).then(() => false)]);
       if (!ready) await sendText(m.from, CHECKING).catch(logError("checking reply"));
     }
-    const { reply } = await work;
-    if (reply.kind === "check") await setLastChecked(m.from, m.text);
+    const { reply, checkedText } = await work;
+    if (reply.kind === "check") await setLastChecked(m.from, checkedText ?? m.text);
     // Each message on its own: one that fails doesn't stop the rest.
     let sent = 0;
     for (const [i, message] of reply.messages.entries()) {
