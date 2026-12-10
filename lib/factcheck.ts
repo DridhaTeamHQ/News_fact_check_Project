@@ -76,7 +76,13 @@ export type NewsInput = {
   // Fact-checker ratings published on the story's own page (it is a fact-check).
   pageReviews?: ClaimReview[];
   // How to search fact-checkers (default: "<headline> fact check", ±3 days).
-  factCheckSearch?: { windowDays?: number; extraQueries?: string[]; matchVariants?: boolean };
+  factCheckSearch?: {
+    windowDays?: number;
+    extraQueries?: string[];
+    matchVariants?: boolean;
+    /** Searches in an Indian language (`lang`: "te", "hi"…), on that language's Google News. */
+    localQueries?: { query: string; lang: string }[];
+  };
 };
 
 export type ReportSource = {

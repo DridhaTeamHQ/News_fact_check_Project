@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { ChatQuestion } from "./chat-text";
+import type { ReplyLanguage } from "./language";
 import type { NewsCheckResult } from "./news-check";
 import { getJSON, remove, setJSON } from "./shared-store";
 import { factCheckModel } from "./shortly/fact-check";
@@ -187,6 +188,16 @@ export async function currentNews(userId: string | undefined): Promise<CheckCont
   if (!userId) return null;
   const id = await getJSON<string>(`current:${userKey(userId)}`);
   return id ? load(id) : null;
+}
+
+/** The language a person last wrote in, so the answer to a question they tap
+ * from the list comes in it too. */
+export async function rememberLanguage(userId: string | undefined, l: ReplyLanguage): Promise<void> {
+  if (userId) await setJSON(`lang:${userKey(userId)}`, l, TTL_S);
+}
+
+export async function savedLanguage(userId: string | undefined): Promise<ReplyLanguage | null> {
+  return userId ? getJSON<ReplyLanguage>(`lang:${userKey(userId)}`) : null;
 }
 
 const clip = (s: string | null | undefined, n: number) => (s ?? "").replace(/\s+/g, " ").trim().slice(0, n);

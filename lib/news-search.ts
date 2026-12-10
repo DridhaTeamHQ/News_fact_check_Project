@@ -102,12 +102,15 @@ export async function searchBing(query: string): Promise<FoundArticle[]> {
   });
 }
 
-export async function searchGoogle(query: string, anchor: Date, windowDays = WINDOW_DAYS): Promise<FoundArticle[]> {
+/** `lang`: an Indian language's code ("te", "hi"…) to search that language's
+ * Google News India edition; English by default. */
+export async function searchGoogle(query: string, anchor: Date, windowDays = WINDOW_DAYS, lang = "en"): Promise<FoundArticle[]> {
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const after = new Date(anchor.getTime() - windowDays * 86_400_000);
   const before = new Date(anchor.getTime() + (windowDays + 1) * 86_400_000);
   const q = `${query} after:${day(after)} before:${day(before)}`;
-  const xml = await getText(`https://news.google.com/rss/search?${new URLSearchParams({ q, hl: "en-IN", gl: "IN", ceid: "IN:en" })}`);
+  const edition = lang === "en" ? { hl: "en-IN", ceid: "IN:en" } : { hl: lang, ceid: `IN:${lang}` };
+  const xml = await getText(`https://news.google.com/rss/search?${new URLSearchParams({ q, hl: edition.hl, gl: "IN", ceid: edition.ceid })}`);
   if (!xml) return [];
   return items(xml).flatMap((it) => {
     const source = decode(tag(it, "source"));

@@ -40,10 +40,12 @@ const WORD: Record<VerdictLabel, string> = {
   unverified: "Unverified",
 };
 
+/** Unverified is in False's red family (guardrails: same warning, same
+ * "don't forward"), with its own icon so the label stays honest. */
 const VERDICT_ICON: Record<VerdictLabel, string> = {
   false: "❌",
   "partly-false": "⚠️",
-  unverified: "❓",
+  unverified: "⛔",
   "mostly-true": "✅",
   true: "✅",
 };
@@ -230,6 +232,7 @@ const CARD_MAX = 1000; // WhatsApp's 1,024-character body for a link-button mess
 const MORE_MAX = 3;
 const DAY_MS = 86_400_000;
 const RELATED_MAX_AGE_DAYS = 60;
+const CLOSEST_MAX_AGE_DAYS = 365;
 
 const ageInDays = (p: PixPostSummary) => {
   const t = p.published_at ? Date.parse(p.published_at) : NaN;
@@ -252,17 +255,28 @@ function storyMessages(story: string, lead: PixMatch | undefined): ChatMessage[]
 
 /** "More from DailyMattr": up to three other DailyMattr stories on this news
  * or its topic, each a headline with its link. Not the lead, no repeats, and
- * nothing old (an old story on the same subject is a different story). */
-function moreFromDailyMattr(related: PixMatch[], lead: PixMatch | undefined, emoji: string): ChatMessage | null {
+ * nothing old (an old story on the same subject is a different story).
+ * `closest`: unconfirmed news with no DailyMattr story of its own, so these
+ * are the closest related news (a year back counts). */
+function moreFromDailyMattr(
+  related: PixMatch[],
+  lead: PixMatch | undefined,
+  emoji: string,
+  closest = false,
+): ChatMessage | null {
   const items = related
     .filter((p) => dailyMattrUrl(p) && p.id !== lead?.id && (!lead || !sameTitle(p.headline, lead.headline)))
-    .filter((p) => ageInDays(p) <= RELATED_MAX_AGE_DAYS)
+    .filter((p) => ageInDays(p) <= (closest ? CLOSEST_MAX_AGE_DAYS : RELATED_MAX_AGE_DAYS))
     .filter((p, i, all) => all.findIndex((q) => sameTitle(q.headline, p.headline)) === i)
     .slice(0, MORE_MAX)
     // The closest three, newest first.
     .sort((a, b) => ageInDays(a) - ageInDays(b));
   if (!items.length) return null;
-  const intro = lead ? "📲 *You might also like these on DailyMattr*" : "📲 *Catch up on related news on DailyMattr*";
+  const intro = lead
+    ? "📲 *You might also like these on DailyMattr*"
+    : closest
+      ? "📲 *Here's the closest related news on DailyMattr*"
+      : "📲 *Catch up on related news on DailyMattr*";
   const m = message(
     `${intro} 👇\n\n${items.map((p) => `${emoji} *${p.headline}*`).join("\n\n")}`,
     items.map((p) => ({ label: headlineLabel(p.headline), url: dailyMattrUrl(p)! })),
@@ -329,6 +343,73 @@ export function photoNotNewsReply(replyTo?: string): ChatReply {
   };
 }
 
+/** An opinion, a prediction or a request for advice: NIA checks facts only. */
+export function opinionReply(replyTo?: string): ChatReply {
+  return {
+    kind: "not-news",
+    messages: [
+      message(
+        "🙂 *I check facts, not opinions, predictions or advice*\n\nSend me a forward, a news claim or a news link, and I'll tell you if it's *real or fake*. You can also ask me about a topic in the news, like _What is the delimitation bill?_",
+        [],
+        replyTo,
+      ),
+    ],
+  };
+}
+
+/** A topic question's brief explainer, written from DailyMattr's own stories
+ * (lib/explainer.ts), then those stories: the newest as a card, the rest as
+ * links. No verdict. `sources`: the outlets it came from when DailyMattr had
+ * no story on it. */
+export function explainerReply(
+  e: { title: string; what: string; whyNow: string; whyMatters: string; debate: string[]; asOf: string; sources: string[] },
+  stories: PixMatch[],
+  replyTo?: string,
+): ChatReply {
+  const lines = !e.what
+    ? [`📚 *${e.title}*`, "Here's DailyMattr's latest reporting on this 👇"]
+    : [
+        `📚 *${e.title}*`,
+        `*What it is:* ${e.what}`,
+        e.whyNow && `*Why now:* ${e.whyNow}`,
+        e.whyMatters && `*Why it matters:* ${e.whyMatters}`,
+        e.debate.length ? `*The debate:*\n${e.debate.map((d) => `• ${d}`).join("\n")}` : "",
+        `_As of ${e.asOf}, from ${e.sources.length ? outletNames(e.sources) : "DailyMattr's reporting"}._`,
+      ];
+  const messages = [message(lines.filter(Boolean).join("\n\n"), [], replyTo)];
+  const lead = stories.find((p) => dailyMattrUrl(p));
+  if (lead) messages.push(dailyMattrCard(lead, "📲 *Go deeper on DailyMattr* 👇"));
+  const more = moreFromDailyMattr(stories, lead, "📰", true);
+  if (more) messages.push(more);
+  return { kind: "answer", messages };
+}
+
+/** A photo with no claim written on it that shows something newsworthy (a
+ * flood, a crash, a rally): what it seems to show, and DailyMattr's news on
+ * that, with a plain word that the picture itself wasn't traced. */
+export function photoSceneReply(scene: string, stories: PixMatch[], replyTo?: string): ChatReply {
+  const caution =
+    "_I can't tell yet whether this picture is old or from somewhere else. Please don't forward it with a new caption until a trusted outlet reports it._";
+  const lead = stories.find((p) => p.sameStory && dailyMattrUrl(p));
+  const intro = `📷 *This photo seems to show:*\n_${clipped(scene, 300)}_`;
+  const found = stories.some((p) => dailyMattrUrl(p));
+  const messages = [
+    message(
+      [intro, found ? "Here's what DailyMattr has on this 👇" : "I couldn't find news on DailyMattr about this yet.", caution].join("\n\n"),
+      [],
+      replyTo,
+    ),
+  ];
+  if (lead) messages.push(dailyMattrCard(lead, LEAD_INTRO.unverified));
+  const more = moreFromDailyMattr(stories, lead, "📰", true);
+  if (more) messages.push(more);
+  return { kind: "answer", messages };
+}
+
+/** A photo too blurry or small to read. */
+export const PHOTO_BLURRY =
+  "📷 This photo is a bit too blurry for me to read. Could you send a clearer screenshot, or paste the text of the forward?";
+
 /** Before a photo's check: what NIA read in it, so the reader can tell it
  * understood the photo. */
 export const photoIntro = (text: string) => `📷 *Here's what I read in your photo:*\n_${clipped(text, 300)}_`;
@@ -353,7 +434,7 @@ const OPENING: Record<VerdictLabel, { title: string; lead: string }> = {
   false: { title: "🚫 *Good catch, this one's fake!*", lead: "This forward *isn't true*." },
   "partly-false": { title: "⚠️ *Careful, this one's a mix*", lead: "Some of it is right, but some of it is *wrong*." },
   // The reason says why it couldn't be confirmed: no lead of its own.
-  unverified: { title: "🤔 *Hmm, I can't confirm this yet*", lead: "" },
+  unverified: { title: "🛑 *Not confirmed. Please don't forward this*", lead: "" },
   "mostly-true": { title: "👍 *This one's mostly real*", lead: "Most of it *lines up with trusted news reports*." },
   true: { title: "🎉 *Good news, this one's real!*", lead: "Trusted news outlets are *reporting the same thing*." },
 };
@@ -362,7 +443,7 @@ const OPENING: Record<VerdictLabel, { title: string; lead: string }> = {
 const ADVICE: Record<VerdictLabel, string> = {
   false: "🙅 Please don't forward this one.",
   "partly-false": "🙅 Best not to forward it as it is.",
-  unverified: "⏳ Hold off on sharing until a trusted outlet confirms it.",
+  unverified: "🙅 Please don't forward it until a trusted outlet confirms it.",
   "mostly-true": "👍 It's fine to share, just keep the small details in mind.",
   true: "👍 Go ahead, it's safe to share.",
 };
@@ -400,6 +481,8 @@ export function messageCheckReply(
   const factCheck = fc ? links.find((l) => l.kind === "fact-check" && isPublicUrl(l.url)) : undefined;
   const first = [
     `${verdictLine(label, pct, fc?.by ?? null)}\n${open.title}`,
+    // The claim as NIA understood it (a question becomes the claim behind it).
+    result.claim && `🔎 *The claim:* _${result.claim}_`,
     para,
     reportedBy && `📰 You'll also find it on ${reportedBy}.`,
     factCheck && `🔍 Here's their fact-check: ${factCheck.url}`,
@@ -418,7 +501,7 @@ export function messageCheckReply(
 
   // 3. More from DailyMattr: other DailyMattr stories on this news or topic.
   const topic = result.topic && result.topic !== "news" ? result.topic : null;
-  const more = moreFromDailyMattr([...pix, ...related], lead, (topic && TOPIC_EMOJI[topic]) || "📰");
+  const more = moreFromDailyMattr([...pix, ...related], lead, (topic && TOPIC_EMOJI[topic]) || "📰", label === "unverified");
   if (more) messages.push(more);
 
   return {
@@ -451,7 +534,7 @@ export function messageCheckReply(
 const LINK_OPENING: Record<VerdictLabel, { title: string; advice: string }> = {
   false: { title: "🚫 *Good catch, this story's fake!*", advice: ADVICE.false },
   "partly-false": { title: "⚠️ *Careful, parts of this story are wrong*", advice: ADVICE["partly-false"] },
-  unverified: { title: "🤔 *Hmm, I can't confirm this story yet*", advice: ADVICE.unverified },
+  unverified: { title: "🛑 *Not confirmed. Please don't forward this story*", advice: ADVICE.unverified },
   "mostly-true": { title: "👍 *This story's mostly real*", advice: ADVICE["mostly-true"] },
   true: { title: "🎉 *Good news, this story's real!*", advice: ADVICE.true },
 };
@@ -509,7 +592,7 @@ export function linkCheckReply(
   else if (lead) messages.push(dailyMattrCard(lead, LEAD_INTRO[label]));
 
   // 3. More from DailyMattr.
-  const more = moreFromDailyMattr([...pix, ...related], lead, "📰");
+  const more = moreFromDailyMattr([...pix, ...related], lead, "📰", label === "unverified" && !publisher);
   if (more) messages.push(more);
 
   // Every source, for the API's `check.sources`: Asianet Newsable,

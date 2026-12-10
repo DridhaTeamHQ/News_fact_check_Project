@@ -95,7 +95,7 @@ export function decideVerdict(input: {
       reason:
         input.outlets === 0
           ? "We couldn't find this in any trusted news outlet or fact-check yet. It may be brand new, or it may simply not be true."
-          : "It doesn't give enough specific details for us to confirm it or rule it out.",
+          : "None of the reports we found confirm it, and none disprove it either.",
       basis: "claims",
     };
   } else if (contradicted.length >= 3 || contradicted.length / n >= 0.2) {

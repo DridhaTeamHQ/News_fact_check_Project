@@ -55,6 +55,10 @@ const DESKS: [RegExp, string][] = [
 const NAMES =
   /\b(boom|alt ?news|factly|vishvas ?news|newschecker|fact ?crescendo|newsmeter|dfrac|youturn|logically ?facts|afp fact ?check|snopes|politifact|factcheck\.org|full ?fact|lead ?stories|webqoof|pib fact ?check|fact ?checker)\b/i;
 
+/** "Fact check" in a headline, in Hindi, Marathi, Telugu, Tamil, Kannada,
+ * Malayalam and Bengali. */
+const REGIONAL_FACT_CHECK = /फ़?फैक्ट\s?चेक|फॅक्ट\s?चेक|ఫ్యాక్ట్\s?చెక్|ஃபேக்ட்\s?செக்|உண்மை\s?சரிபார்ப்பு|ಫ್ಯಾಕ್ಟ್\s?ಚೆಕ್|ഫാക്ട്\s?ചെക്ക്|ফ্যাক্ট\s?চেক/;
+
 /** The fact-checker's name if this result comes from one, else null. A news
  * site's own fact-check desk counts when its headline says "fact check". */
 export function factCheckerOf(url: string, source: string, title = ""): string | null {
@@ -67,7 +71,7 @@ export function factCheckerOf(url: string, source: string, title = ""): string |
   for (const [re, name] of SITES) if (re.test(host)) return name;
   for (const [re, name] of DESKS) if (re.test(url)) return name;
   if (NAMES.test(source)) return source.replace(/\s+-\s+.*$/, "").trim();
-  if (/\bfact[\s-]?check/i.test(title)) return source;
+  if (/\bfact[\s-]?check/i.test(title) || REGIONAL_FACT_CHECK.test(title)) return source;
   return null;
 }
 
@@ -137,6 +141,8 @@ export async function findFactChecks(
     /** The story is a forwarded message: a debunk of the same rumour with a
      * different date or wording counts (VARIANT_RULE). */
     matchVariants?: boolean;
+    /** Searches in the message's own language, for regional fact-checkers. */
+    localQueries?: { query: string; lang: string }[];
   },
 ): Promise<FoundFactCheck[]> {
   try {
@@ -144,9 +150,10 @@ export async function findFactChecks(
     const anchorMs = story.publishedAt ? new Date(story.publishedAt).getTime() : Date.now();
     const anchor = new Date(Number.isFinite(anchorMs) ? anchorMs : Date.now());
     const queries = [`${headline} fact check`, ...(opts.extraQueries ?? [])];
-    const results = await Promise.all(
-      queries.flatMap((q) => [searchBing(q), searchGoogle(q, anchor, opts.windowDays ?? WINDOW_DAYS)]),
-    );
+    const results = await Promise.all([
+      ...queries.flatMap((q) => [searchBing(q), searchGoogle(q, anchor, opts.windowDays ?? WINDOW_DAYS)]),
+      ...(opts.localQueries ?? []).map((l) => searchGoogle(l.query, anchor, opts.windowDays ?? WINDOW_DAYS, l.lang)),
+    ]);
 
     const exclude = new Set(opts.excludeUrls ?? []);
     const seen = new Set<string>();
@@ -161,12 +168,17 @@ export async function findFactChecks(
     }
     if (candidates.length === 0) return [];
 
-    // Keep the ones whose headline is at least loosely about our story.
-    const vectors = await embedTexts(apiKey, [headline, ...candidates.map((c) => c.title)]);
+    // Keep the ones whose headline is at least loosely about our story (or,
+    // for a regional fact-check, about the search in its own language).
+    const targets = [headline, ...(opts.localQueries ?? []).map((l) => l.query)];
+    const vectors = await embedTexts(apiKey, [...targets, ...candidates.map((c) => c.title)]);
     const near =
-      vectors && vectors.length === candidates.length + 1
+      vectors && vectors.length === candidates.length + targets.length
         ? candidates
-            .map((c, i) => ({ c, d: cosineDistance(vectors[0], vectors[i + 1]) }))
+            .map((c, i) => ({
+              c,
+              d: Math.min(...targets.map((_, t) => cosineDistance(vectors[t], vectors[targets.length + i]))),
+            }))
             .filter((x) => x.d < MAX_DISTANCE)
             .sort((a, b) => a.d - b.d)
             .map((x) => x.c)
